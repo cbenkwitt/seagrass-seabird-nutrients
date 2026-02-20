@@ -1,0 +1,2495 @@
+---
+title: "seabird_seagrass_cosmo_analysis"
+author: "CEB"
+date: '2025-10-15'
+output: html_document
+---
+
+
+#Load packages
+```{r, results = FALSE}
+library(tidyverse)
+library(brms)
+library(tidybayes)
+library(jtools)
+
+library(emmeans)
+
+
+library(lme4)
+library(car)
+
+library(ggnewscale)
+library(cowplot)
+library(colorspace)
+library(RColorBrewer)
+
+```
+
+
+#####-------ALL DATA LOADING AND COMBINING--------------
+
+
+#Load data
+```{r, results = FALSE}
+seabird.data<-read.csv("../Input files/cosmoledo_seabirds_w_biomass.csv")%>%
+  select(-X)
+seabird.data
+#33 rows
+
+nutrient.data <- read.csv("../Input files/cosmoledo_isotopes_all_combined.csv", stringsAsFactors = TRUE)
+nutrient.data
+#367 rows (halimeda and seagrass)
+
+lagoon.seagrass.structure <- read.csv("../Input files/lagoon_seagrass_structure.csv", stringsAsFactors = TRUE)
+lagoon.seagrass.structure
+#108 rows = all lagoon quadrats
+
+lagoon.seagrass.leaves <- read.csv("../Input files/lagoon_seagrass_leaves.csv", stringsAsFactors = TRUE)
+lagoon.seagrass.leaves
+#2378 rows - multiple leaves/quadrat in lagoon
+
+```
+
+#check shore distances for each site:
+```{r}
+lagoon.seagrass.structure%>%
+  group_by(island, site)%>%
+  summarize(min_shore = min(shore_distance_m),
+         max_shore = max(shore_distance_m),
+         mean_shore = mean(shore_distance_m),
+         n_shore = length(shore_distance_m))
+
+
+
+```
+
+
+#Seagrass nutrient and structure data prep (mostly copied from JA code)
+```{r, results = FALSE}
+# subset lagoon seagrass nutrients
+lagoon.seagrass.nutrient <- subset(nutrient.data, location == "lagoon" &
+                        sample == "seagrass")
+
+# remove unnecessary columns 
+lagoon.seagrass.nutrient <- subset(lagoon.seagrass.nutrient, select = -c(analysis_name, lec_sif_id, sampleID, island.abb, id, dup_N15, dup_C13, dup_N_percent, dup_C_percent, trip_N15, trip_C13, trip_N_percent, trip_C_percent))
+
+# calculate C:N ratios
+lagoon.seagrass.nutrient <- lagoon.seagrass.nutrient  %>%
+  mutate(CN = C_percent/N_percent)
+
+# subset structural variables
+lag.sg.structure <- subset(lagoon.seagrass.structure, select = c(island, site, siteID, transect, transectID, quadrat, quadratID, shore_distance_m, num_shoot, ABG_biomass_g))%>%
+   mutate(island = case_when(island == "North East"~ "Northeast", #to match nutrient data
+                   TRUE~island))
+
+# join together - changed to be by structure, due to missing nutrient data
+lag.sg.nut.structure <- left_join(lag.sg.structure, lagoon.seagrass.nutrient, by = join_by(island, site, siteID, transect, transectID, quadrat, quadratID))
+lag.sg.nut.structure
+
+
+#lagoon seagrass structure = 108 rows, nutrients = 107, bc missing isotope results from NE2 T4 Q1.
+#combined based on structure so retain all 108 rows, but missing nutrient data (NAs) in one row
+
+
+```
+
+
+
+#add in seabirds and rat status
+```{r, results = FALSE}
+#first sum by island:
+seabird.isl<-
+  seabird.data%>%
+  group_by(island)%>%
+  summarize(seabird_biomass_island = sum(biomass.kg.ha),
+            seabird_biomass_island_scaled = sum(biomass.kg.ha.scaled),
+            seabird_biomass_island_scaled_inner = sum(biomass.kg.ha.scaled.inner))%>%
+  mutate(island = case_when(island == "North East"~ "Northeast", #to match seagrass data
+                   TRUE~island))
+seabird.isl
+
+seabird.isl.rat<-
+  seabird.isl%>%
+   mutate(rat_status = case_when(island == "Menai"~"rats",
+                                (island == "Grand Polyte"|island == "Petit Polyte"|island == "Grande Ile")~"no_rats_eradicated",
+                                 TRUE~"no_rats_uninvaded"))
+seabird.isl.rat
+
+lag.sg.sb<-
+  left_join(lag.sg.nut.structure, seabird.isl.rat, by = "island")
+lag.sg.sb
+
+
+##sum by island - no RFBs
+seabird.isl.no.RFB<-
+  seabird.data%>%
+  filter(species!="red-footed booby")%>%
+  group_by(island)%>%
+  summarize(seabird_biomass_island = sum(biomass.kg.ha),
+            seabird_biomass_island_scaled = sum(biomass.kg.ha.scaled),
+            seabird_biomass_island_scaled_inner = sum(biomass.kg.ha.scaled.inner))%>%
+  mutate(island = case_when(island == "North East"~ "Northeast", #to match seagrass data
+                   TRUE~island))
+seabird.isl.no.RFB
+
+
+seabird.isl.no.RFB.rat<-
+  seabird.isl.no.RFB%>%
+   mutate(rat_status = case_when(island == "Menai"~"rats",
+                                (island == "Grand Polyte"|island == "Petit Polyte"|island == "Grande Ile")~"no_rats_eradicated",
+                                 TRUE~"no_rats_uninvaded"))
+seabird.isl.no.RFB.rat
+
+lag.sg.sb.noRFB<-
+  left_join(lag.sg.nut.structure, seabird.isl.no.RFB.rat, by = "island")
+lag.sg.sb.noRFB
+
+
+```
+
+
+###add in leaf variables (growth and area)------
+```{r, results = FALSE}
+# calculate leaf area and convert mm to cm and mm² to cm²
+lagoon.seagrass.leaves2 <- lagoon.seagrass.leaves%>%
+  mutate(
+    leaf_width_cm  = leaf_width_mm / 10,
+    leaf_length_cm = leaf_length_mm / 10,
+    leaf_area_cm = (leaf_length_mm * leaf_width_mm)/100,
+    leaf_growth_cm = leaf_growth_mm / 10
+  )
+
+# summarise per shoot
+lagoon.shoot.summary <- lagoon.seagrass.leaves2 %>%
+  group_by(quadratID, shootID) %>%
+  summarise(
+    leaves_shoot = n() / n_distinct(shootID),
+    avg_leaf_width_shoot = mean(leaf_width_cm, na.rm = TRUE),
+    avg_leaf_length_shoot = mean(leaf_length_cm, na.rm = TRUE),
+    leaf_area_shoot = sum(leaf_area_cm, na.rm = TRUE),
+    max_leaf_length_shoot = max(leaf_length_cm),
+    leaf_length_shoot = sum(leaf_length_cm, na.rm = TRUE),
+    total_growth_shoot = sum(leaf_growth_cm), # mm over 7 days
+    daily_growth_shoot = total_growth_shoot / 7, # convert to cm/day
+    prop_growth_rate = daily_growth_shoot / avg_leaf_length_shoot,  #actually, this should be leaf length noth leaf area****
+  )
+
+# summarise per quadrat
+lagoon.leaf.variables <- lagoon.shoot.summary %>%
+  group_by(quadratID) %>%
+  summarise(
+    avg_leaves = mean(leaves_shoot, na.rm = TRUE),
+    avg_leaf_width = mean(avg_leaf_width_shoot, na.rm = TRUE),
+    avg_leaf_length = mean(avg_leaf_length_shoot, na.rm = TRUE),
+    avg_max_leaf_length = mean(max_leaf_length_shoot, na.rm = TRUE),
+    avg_leaf_area = mean(leaf_area_shoot, na.rm = TRUE),
+    avg_leaf_length_shoot_tot = mean(leaf_length_shoot, na.rm = TRUE),
+    avg_daily_growth = mean(daily_growth_shoot, na.rm = TRUE),
+    avg_prop_growth_rate = mean(prop_growth_rate, na.rm = TRUE)
+  )
+
+# Update Grande Ile from S1 to S2 
+lagoon.seagrass.nutrient2 <- lagoon.seagrass.nutrient %>%
+  mutate(site = if_else(island == "Grande Ile" & site == "S1", "S2", site))
+
+# join on ID
+lag.sg.nut.leaves <- inner_join(lagoon.seagrass.nutrient2, lagoon.leaf.variables, by = "quadratID")
+lag.sg.nut.leaves
+#n = 72 (beecause only took leaf measurements from 72 quadrats. luckily the msising nutrient quadrat was not one of these!)
+
+lagoon.seagrass.leaves2%>%
+  ggplot(aes(x = leaf_length_mm, y = leaf_width_mm))+
+  geom_point()
+#looks okay re: outliers now. 
+
+```
+
+
+
+
+##add in quad metadata and seabirds to leaf data-----
+```{r, results = FALSE}
+lag.sg.nut.leaves.sb<-
+  left_join(lag.sg.nut.leaves, seabird.isl.rat, by = "island")
+lag.sg.nut.leaves.sb
+
+
+lag.sg.nut.structure_for_comb<-
+  lag.sg.nut.structure%>%
+   mutate(site = if_else(island == "Grande Ile" & site == "S1", "S2", site))%>%
+  select(siteID, transectID, quadratID, shore_distance_m, num_shoot, ABG_biomass_g)
+
+
+lag.sg.nut.leaves.struct.sb<-
+  left_join(lag.sg.nut.leaves.sb, lag.sg.nut.structure_for_comb, by = join_by(siteID, transectID, quadratID))
+lag.sg.nut.leaves.struct.sb
+#n = 72
+
+
+
+####get total AG production = avg groth*shoot density-----
+lag.sg.nut.leaves.struct.sb.prod<-
+  lag.sg.nut.leaves.struct.sb%>%
+  rowwise()%>%
+  mutate(ag_prod = avg_daily_growth*num_shoot)%>%
+  ungroup()
+
+lag.sg.nut.leaves.struct.sb.prod
+
+
+```
+
+
+
+###---------Bring in herbivory data----------------
+#load data
+```{r}
+lagoon.seagrass.fishbites <- read.csv("../Input files/lagoon_seagrass_fishbites.csv", stringsAsFactors = TRUE)
+
+lagoon.seagrass.bitesize <- read.csv("../Input files/lagoon_seagrass_bitesize.csv", stringsAsFactors = TRUE)
+```
+
+
+#herbivory/fish bite data prep
+```{r, results = FALSE}
+## Fish bites
+
+# calculate proportion of leaves with bites
+lagoon.seagrass.fishbites <- lagoon.seagrass.fishbites  |>
+  mutate(prop_leaves_fish_bite = num_leaves_with_bites / num_leaves)
+
+# summarise per quadrat
+lagoon.fishbite.summary <- lagoon.seagrass.fishbites  |>
+  group_by(quadratID) |>
+  summarise(
+    avg_prop_leaves_fish_bite = mean(prop_leaves_fish_bite),
+    total_fish_bite = sum(total_num_bites),
+    fish_bite_shoot = total_fish_bite/10, # recorded on 10 shoots per quadrat
+    )
+
+
+# join together
+
+#first with nutrient data (so n = 108)
+lag.sg.sb.bite <- left_join(lagoon.fishbite.summary, lag.sg.sb, by = "quadratID")
+lag.sg.sb.bite
+#n = 108
+
+#then with growth rate
+lag.sg.nut.leaves.struct.sb.prod.fishbite <- left_join(lag.sg.nut.leaves.struct.sb.prod, lagoon.fishbite.summary, by = "quadratID")
+lag.sg.nut.leaves.struct.sb.prod.fishbite
+#n = 72
+
+```
+#add in fish bite size:
+```{r}
+# Bite size organization------
+# summarise bite size per quadrat
+#lagoon.bitesize.summary <- lagoon.seagrass.bitesize |>
+#  group_by(quadratID) |>
+#  summarise(
+#    avg_bitesize_quadrat_mm = mean(bite_size_mm),
+#    avg_bitesize_quadrat_cm = mean(bite_size_mm/10)
+#    )
+
+
+lagoon.bitesize.summary <- lagoon.seagrass.bitesize |>
+  mutate(bite_size_radius_cm = bite_size_mm/10/2,
+         bite_size_area_cm = .5*pi*bite_size_radius_cm^2)|>
+  group_by(quadratID) |>
+  summarise(
+    avg_bitesize_quadrat_mm = mean(bite_size_mm),
+    avg_bitesize_quadrat_cm = mean(bite_size_mm/10),
+    avg_bitearea_quadrat_cm = mean(bite_size_area_cm)
+    )
+
+# join together
+lag.sg.sb.bite.size <- left_join(lag.sg.sb.bite, lagoon.bitesize.summary, by = "quadratID")
+```
+
+
+
+##load fish data-----
+```{r}
+lag.fish<-read.csv("../Input files/cosmoledo_lagoon_fish_data_w_fg.csv")
+lag.fish.herbs<-read.csv("../Input files/cosmoledo_lagoon_fish_data_w_fg_herbs_only.csv")
+
+```
+
+
+### dataframes to use - center and scale
+```{r}
+#all 108 quadrats - for responses of: nutrients, shoot density, agb, herbivory
+lag.sg.sb.bite
+#center and scale predictors (shore distance, n15, %n):
+lag.sg.sb.bite.cs<-
+  lag.sg.sb.bite%>%
+  ungroup()%>%
+  mutate(seabird_biomass_island_c = base::scale(seabird_biomass_island, center = TRUE, scale = FALSE), 
+         seabird_biomass_island_scaled_c = base::scale(seabird_biomass_island_scaled, center = TRUE, scale = FALSE), 
+         seabird_biomass_island_scaled_inner_c = base::scale(seabird_biomass_island_scaled_inner, center = TRUE, scale = FALSE),
+    shore_distance_m_c = base::scale(shore_distance_m, center = TRUE, scale = FALSE), 
+         shore_distance_m_cs = base::scale(shore_distance_m, center = TRUE, scale = TRUE), 
+         N15_c = base::scale(N15, center = TRUE, scale = FALSE), 
+         N15_cs = base::scale(N15, center = TRUE, scale = TRUE), 
+         N_percent_c = base::scale(N_percent, center = TRUE, scale = FALSE), 
+         N_percent_cs = base::scale(N_percent, center = TRUE, scale = TRUE))
+  
+
+#all 108 quadrats, with average bite size:
+lag.sg.sb.bite.size.cs<-
+  lag.sg.sb.bite.size%>%
+  ungroup()%>%
+  mutate(shore_distance_m_c = base::scale(shore_distance_m, center = TRUE, scale = FALSE), 
+         shore_distance_m_cs = base::scale(shore_distance_m, center = TRUE, scale = TRUE), 
+         N15_c = base::scale(N15, center = TRUE, scale = FALSE), 
+         N15_cs = base::scale(N15, center = TRUE, scale = TRUE), 
+         N_percent_c = base::scale(N_percent, center = TRUE, scale = FALSE), 
+         N_percent_cs = base::scale(N_percent, center = TRUE, scale = TRUE))
+
+
+#72 quadrats - for responses of: growth, total production, leaf length/area
+lag.sg.nut.leaves.struct.sb.prod.fishbite
+#center and scale same predictors
+lag.sg.nut.leaves.struct.sb.prod.fishbite.cs<-
+lag.sg.nut.leaves.struct.sb.prod.fishbite%>%
+  ungroup()%>%
+  mutate(shore_distance_m_c = base::scale(shore_distance_m, center = TRUE, scale = FALSE), 
+         shore_distance_m_cs = base::scale(shore_distance_m, center = TRUE, scale = TRUE), 
+         N15_c = base::scale(N15, center = TRUE, scale = FALSE), 
+         N15_cs = base::scale(N15, center = TRUE, scale = TRUE), 
+         N_percent_c = base::scale(N_percent, center = TRUE, scale = FALSE), 
+         N_percent_cs = base::scale(N_percent, center = TRUE, scale = TRUE))
+
+```
+
+
+######------------DATA ANALYSIS-----------
+###show seabird biomass by island and species-------
+```{r}
+#just need one row per island:-----
+seabird.used<-
+  lag.sg.sb%>%
+   distinct(island, rat_status, seabird_biomass_island,seabird_biomass_island_scaled_inner, .keep_all = FALSE)
+
+seabird.used.noRFB<-
+  lag.sg.sb.noRFB%>%
+   distinct(island, rat_status, seabird_biomass_island, seabird_biomass_island_scaled_inner,.keep_all = FALSE)
+
+
+
+#first using total biomass, look at correlations bw data with vs without RFBs:----
+cor.test(seabird.used$seabird_biomass_island_scaled_inner, seabird.used.noRFB$seabird_biomass_island_scaled_inner) #0.9313173, t = 5.6474, df = 3, p-value = 0.01099
+
+
+#means by rat status-----
+seabird.used%>%
+  group_by(rat_status)%>%
+  summarize(mean_bio = mean(seabird_biomass_island_scaled_inner),
+            n_bio = length(seabird_biomass_island_scaled_inner),
+            sd_bio = sd(seabird_biomass_island_scaled_inner),
+            se_bio = sd_bio/sqrt(n_bio))
+
+
+##and seperate by species for stacked bar plot:----
+seabird.data.rat<-
+  seabird.data%>%
+  mutate(island = case_when(island == "North East"~ "Northeast", #to match seagrass data
+                   TRUE~island))%>%
+   mutate(rat_status = case_when(island == "Menai"~"rats",
+                                (island == "Grand Polyte"|island == "Petit Polyte"|island == "Grande Ile")~"no_rats_eradicated",
+                                 TRUE~"no_rats_uninvaded"))%>%
+    filter(island == "Goelette"|island == "Grand Polyte"|island == "Pagode"|island == "Northeast"|island == "Grande Ile")%>%
+  drop
+
+seabird.data.rat
+
+
+seabird.data.rat.noRFB<-
+  seabird.data%>%
+  mutate(island = case_when(island == "North East"~ "Northeast", #to match seagrass data
+                   TRUE~island))%>%
+   mutate(rat_status = case_when(island == "Menai"~"rats",
+                                (island == "Grand Polyte"|island == "Petit Polyte"|island == "Grande Ile")~"no_rats_eradicated",
+                                 TRUE~"no_rats_uninvaded"))%>%
+    filter(island == "Goelette"|island == "Grand Polyte"|island == "Pagode"|island == "Northeast"|island == "Grande Ile")%>%
+    filter(species!="red-footed booby")%>%
+  drop
+
+seabird.data.rat.noRFB
+
+
+###NEED STACKED BAR PLOT: -----
+
+```
+
+#H1: seabird~n15, seabird~c13--------------
+```{r}
+###N15----------
+n15_seabird_scaled_inner_mod <-
+  brm(N15 ~  seabird_biomass_island_scaled_inner_c*shore_distance_m_c +  (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/n15_seabird_scaled_inner_mod") #worked
+print(n15_seabird_scaled_inner_mod)
+pp_check(n15_seabird_scaled_inner_mod) #looks okay
+
+plot(n15_seabird_scaled_inner_mod, ask = FALSE) #looks good
+
+hypothesis(n15_seabird_scaled_inner_mod, c("seabird_biomass_island_scaled_inner_c>0", ##PP  = 0.88
+                              "shore_distance_m_c<0", ###PP = 0.03
+                               "seabird_biomass_island_scaled_inner_c:shore_distance_m_c<0"))  # 0.40
+
+#okay, so looks like both seabirds and distance to shore have a positive effect on seabirds, with little evidence for an interaction...
+  
+  
+#extract effects
+n15_seabird_scaled_inner_mod%>%
+spread_draws(b_seabird_biomass_island_scaled_inner_c)%>%
+  median_hdi(b_seabird_biomass_island_scaled_inner_c)
+#0.001813826	-0.00129591	0.004678577	
+
+n15_seabird_scaled_inner_mod%>%
+spread_draws(b_seabird_biomass_island_scaled_inner_c)%>%
+  median_hdi(b_seabird_biomass_island_scaled_inner_c*100)
+#0.1813826	-0.129591	0.4678577	
+#compared to scaled with all from riddick: #0.1524371	-0.1636299	0.4686818	
+#compared to non-scaled: #0.1278445	-0.07411263	0.3195675	
+
+n15_seabird_scaled_inner_mod%>%
+spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c*100)
+#0.2306346	-0.00403874	0.4667232	
+
+n15_seabird_scaled_inner_mod%>%
+  spread_draws(`b_seabird_biomass_island_scaled_inner_c:shore_distance_m_c`)%>%
+  median_hdi(`b_seabird_biomass_island_scaled_inner_c:shore_distance_m_c`)
+
+#extract effects emmeans: seabirds vs n15------
+quantile(lag.sg.sb.bite.cs$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #59.184 183.740 325.674 
+quantile(lag.sg.sb.bite.cs$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.246741    3.309259  145.243259 
+
+
+quantile(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #  34.80409 150.65008 249.58755 
+quantile(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-106.331846    9.514144  108.451614 
+
+
+plot(conditional_effects(n15_seabird_scaled_inner_mod, int_conditions = list(shore_distance_m_c = c(-121.246741, 145.243259))), ask = FALSE, points = TRUE) #3.309259, 
+plot(conditional_effects(n15_seabird_scaled_inner_mod, effects = "shore_distance_m_c:seabird_biomass_island_scaled_inner_c", int_conditions = list(seabird_biomass_island_scaled_c = c(-106.331846,   108.451614 ))), ask = FALSE, points = TRUE) # 45.99267, 
+
+
+#at 10, 50, 90% quantiles: 
+n15_seabird_scaled_inner_mod%>%
+emtrends(~shore_distance_m_c, var = "seabird_biomass_island_scaled_inner_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) 
+# shore_distance_m_c seabird_biomass_island_scaled_inner_c.trend lower.HPD upper.HPD
+#            -121.25                                     0.00136  -0.00310   0.00541
+#               3.31                                     0.00182  -0.00129   0.00478
+#             145.24                                     0.00239  -0.00411   0.00938
+
+
+#at  10, 50, 90% quantiles:  seabird biomass: 
+n15_seabird_scaled_inner_mod%>%
+emtrends(~seabird_biomass_island_scaled_inner_c, var = "shore_distance_m_c", at = list(seabird_biomass_island_scaled_inner_c = c(-106.331846,   9.514144,  108.451614 )))
+# seabird_biomass_island_scaled_inner_c shore_distance_m_c.trend  lower.HPD upper.HPD
+#                               -106.33                  0.00190 -0.0022710   0.00608
+#                                  9.51                  0.00236 -0.0000562   0.00474
+#                                108.45                  0.00274 -0.0017532   0.00764
+
+
+
+
+####repeat with c13------------
+c13_seabird_scaled_inner_mod <-
+  brm(C13 ~  seabird_biomass_island_scaled_inner_c*shore_distance_m_c +  (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/c13_seabird_scaled_inner_mod") #worked
+print(c13_seabird_scaled_inner_mod)
+pp_check(c13_seabird_scaled_inner_mod) #looks okay
+
+plot(c13_seabird_scaled_inner_mod, ask = FALSE) #looks good
+
+hypothesis(c13_seabird_scaled_inner_mod, c("seabird_biomass_island_scaled_inner_c>0", 
+                              "shore_distance_m_c<0", 
+                               "seabird_biomass_island_scaled_inner_c:shore_distance_m_c<0")) 
+
+#okay, so looks like both seabirds and distance to shore have a positive effect on seabirds, with little evidence for an interaction...
+# (seabird_biomass_... > 0	0	0	0	0	3.14	0.76	
+#(shore_distance_m_c) < 0	0	0	0	0	0.07	0.07	
+#(seabird_biomass_... < 0	0	0	0	0	29.42	0.97	*
+  
+#extract effects
+c13_seabird_scaled_inner_mod%>%
+spread_draws(b_seabird_biomass_island_scaled_inner_c)%>%
+  median_hdi(b_seabird_biomass_island_scaled_inner_c)
+#0.0009640707	-0.00192327	0.003857098	
+
+c13_seabird_scaled_inner_mod%>%
+spread_draws(b_seabird_biomass_island_scaled_inner_c)%>%
+  median_hdi(b_seabird_biomass_island_scaled_inner_c*100)
+#0.09640707	-0.192327	0.3857098	
+
+
+c13_seabird_scaled_inner_mod%>%
+spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c*100)
+#0.1648769	-0.05708209	0.3796573	
+
+c13_seabird_scaled_inner_mod%>%
+  spread_draws(`b_seabird_biomass_island_scaled_inner_c:shore_distance_m_c`)%>%
+  median_hdi(`b_seabird_biomass_island_scaled_inner_c:shore_distance_m_c`)
+
+#extract effects emmeans: seabirds vs c13------
+quantile(lag.sg.sb.bite.cs$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #59.184 183.740 325.674 
+quantile(lag.sg.sb.bite.cs$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.246741    3.309259  145.243259 
+
+
+quantile(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #  34.80409 150.65008 249.58755 
+quantile(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-106.331846    9.514144  108.451614 
+
+
+plot(conditional_effects(c13_seabird_scaled_inner_mod, int_conditions = list(shore_distance_m_c = c(-121.246741, 145.243259))), ask = FALSE, points = TRUE) #3.309259, 
+plot(conditional_effects(c13_seabird_scaled_inner_mod, effects = "shore_distance_m_c:seabird_biomass_island_scaled_inner_c", int_conditions = list(seabird_biomass_island_scaled_c = c(-106.331846,   108.451614 ))), ask = FALSE, points = TRUE) # 45.99267, 
+
+
+#at 10, 50, 90% quantiles: 
+c13_seabird_scaled_inner_mod%>%
+emtrends(~shore_distance_m_c, var = "seabird_biomass_island_scaled_inner_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) 
+# shore_distance_m_c seabird_biomass_island_scaled_inner_c.trend lower.HPD upper.HPD
+#            -121.25                                    0.004685  0.000781   0.00864
+#               3.31                                    0.000862 -0.002044   0.00380
+#             145.24                                   -0.003409 -0.009819   0.00299
+
+
+#at  10, 50, 90% quantiles:  seabird biomass: 
+c13_seabird_scaled_inner_mod%>%
+emtrends(~seabird_biomass_island_scaled_inner_c, var = "shore_distance_m_c", at = list(seabird_biomass_island_scaled_inner_c = c(-106.331846,   9.514144,  108.451614 )))
+# seabird_biomass_island_scaled_inner_c shore_distance_m_c.trend lower.HPD upper.HPD
+#                               -106.33                  0.00483  0.001046   0.00889
+#                                  9.51                  0.00135 -0.000836   0.00368
+#                                108.45                 -0.00167 -0.006006   0.00270
+
+
+```
+
+
+###PLOTS H1: n15 and c13 vs seabird biomass and distance to shore
+```{r}
+
+pal<-c( "#ECE7F2", "#A6BDDB")
+
+# Create darker line colors
+line_cols  <- darken(pal, amount = 0.25)
+ribbon_cols <- darken(pal, amount = 0.25)
+
+#also manually darken fill scale for points to match lines:
+far_col<-darken(c("#ECE7F2"), amount = 0.15)
+close_col<-darken(c("#2B8CBE"), amount = 0.15)
+
+
+
+##seabirds vs n15-------
+##extract effects:
+ce_n15_seabird<-conditional_effects(n15_seabird_scaled_inner_mod, effects = "seabird_biomass_island_scaled_inner_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner) #141.1359
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_seabird_unscale<-
+  ce_n15_seabird%>%
+  mutate(seabird_biomass_island_scaled_inner = seabird_biomass_island_scaled_inner_c + 141.1359,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+n15_seabird_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = seabird_biomass_island_scaled_inner, y = N15)) +
+   geom_ribbon(data = ce_n15_seabird_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_seabird_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols, name = "")+
+      scale_fill_manual(values = ribbon_cols, name = "")+
+    new_scale_fill()+
+       geom_jitter(aes(fill =  shore_distance_m), height = 0, width = 2, pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col, high = far_col)+
+      xlab(expression(Seabird~biomass~(kg~ha^-1)))+
+    ylab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+      #  legend.position=c(.8, .15),
+      legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect()
+    )
+n15_seabird_plot1
+
+#seabirds vs c13-----------
+##extract effects:
+ce_c13_seabird<-conditional_effects(c13_seabird_scaled_inner_mod, effects = "seabird_biomass_island_scaled_inner_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$seabird_biomass_island_scaled_inner) #141.1359
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_c13_seabird_unscale<-
+  ce_c13_seabird%>%
+  mutate(seabird_biomass_island_scaled_inner = seabird_biomass_island_scaled_inner_c + 141.1359,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+c13_seabird_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = seabird_biomass_island_scaled_inner, y = C13)) +
+       geom_ribbon(data = ce_c13_seabird_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_c13_seabird_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols, name = "")+
+      scale_fill_manual(values = ribbon_cols, name = "")+
+    new_scale_fill()+
+       geom_jitter(aes(fill =  shore_distance_m), height = 0, width = 2, pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col, high = far_col)+
+      xlab(expression(Seabird~biomass~(kg~ha^-1)))+
+    ylab(expression(Seagrass~delta^13~C))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.8, .15),
+       legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect()
+    )
+c13_seabird_plot1
+
+
+```
+
+
+##H2: N15 and C13 vs %N and C:N----------------
+```{r}
+#try with both n15 and c13 in model:-----
+lag.sg.sb.bite.cs.nutrientmods<-
+  lag.sg.sb.bite.cs%>%
+  ungroup()%>%
+  mutate(C13_c = base::scale(C13, center = TRUE, scale = FALSE))
+#lag.sg.sb.c2
+
+#if going to have both in models, should check vifs: 
+n_vif<-lmer(N_percent ~  N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods)
+vif(n_vif)
+#all good
+
+c_vif<-lmer(C_percent ~  N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods)
+vif(c_vif)
+#all good
+
+cn_vif<-lmer(CN ~  N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods)
+vif(cn_vif)
+#all good
+
+###with distance to shore---------
+###%N----------
+n_n15_c13_mod <-
+  brm(N_percent ~  N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/n_n15_c13_mod") #DIDNT WORK***
+print(n_n15_c13_mod)
+pp_check(n_n15_c13_mod) #looks good
+plot(n_n15_c13_mod, ask = FALSE) #looks good
+
+
+hypothesis(n_n15_c13_mod, c("N15_c>0", 
+                              "shore_distance_m_c>0", 
+                               "N15_c:shore_distance_m_c<0",
+                            "C13_c>0", 
+                              "shore_distance_m_c:C13_c>0"))  
+#(N15_c) > 0	0.06	0.01	0.04	0.08	Inf	1.00	*
+#(shore_distance_m_c) > 0	0.00	0.00	0.00	0.00	0.07	0.07	
+#(N15_c:shore_dist... < 0	0.00	0.00	0.00	0.00	0.52	0.34	
+#(C13_c) > 0	0.05	0.02	0.03	0.08	Inf	1.00	*
+#(shore_distance_m... > 0	0.00	0.00	0.00	0.00	0.17	0.14	
+
+#strong positive relationships of both n15 and c13 with %N....some negative effect of distance to shore. 
+
+
+###%C----------
+c_n15_c13_mod <-
+  brm(C_percent ~  N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/c_n15_c13_mod") #DIDNT WORK***
+print(c_n15_c13_mod)
+pp_check(c_n15_c13_mod) #looks good
+plot(c_n15_c13_mod, ask = FALSE) #looks good
+
+hypothesis(c_n15_c13_mod, c("N15_c>0", 
+                              "shore_distance_m_c>0", 
+                               "N15_c:shore_distance_m_c<0",
+                            "C13_c>0", 
+                              "shore_distance_m_c:C13_c>0"))  
+#(N15_c) > 0	0.05	0.07	-0.06	0.16	3.30	0.77	
+#(shore_distance_m_c) > 0	0.00	0.00	0.00	0.00	113.29	0.99	*
+#(N15_c:shore_dist... < 0	0.00	0.00	0.00	0.00	0.31	0.23	
+#(C13_c) > 0	0.06	0.08	-0.07	0.19	3.21	0.76	
+#(shore_distance_m... > 0	0.00	0.00	0.00	0.00	0.01	0.01	
+
+#mostly distance to shore for %C, plus some interaction with C13
+
+
+###CN----------
+cn_n15_c13_mod <-
+  brm(CN ~   N15_c*shore_distance_m_c +  C13_c*shore_distance_m_c + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.nutrientmods, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/cn_n15_c13_mod") 
+print(cn_n15_c13_mod)
+pp_check(cn_n15_c13_mod) #looks good
+plot(cn_n15_c13_mod, ask = FALSE) #looks good
+
+
+hypothesis(cn_n15_c13_mod, c("N15_c>0", 
+                              "shore_distance_m_c>0", 
+                               "N15_c:shore_distance_m_c<0",
+                            "C13_c>0", 
+                              "shore_distance_m_c:C13_c>0"))  
+
+#(N15_c) > 0	-1.36	0.30	-1.85	-0.86	0.00	0.00	
+#(shore_distance_m_c) > 0	0.01	0.00	0.00	0.01	16.66	0.94	
+#(N15_c:shore_dist... < 0	0.00	0.00	-0.01	0.00	2.24	0.69	
+#(C13_c) > 0	-1.06	0.36	-1.66	-0.47	0.00	0.00	
+#(shore_distance_m... > 0	0.00	0.00	0.00	0.01	3.03	0.75	
+
+
+```
+
+####-----H2 - extract effects from nutrient models------
+```{r}
+##extract effects: %N-----
+#median hdis:
+n_n15_c13_mod%>%
+  spread_draws(b_N15_c)%>%
+  median_hdi(b_N15_c)
+
+n_n15_c13_mod%>%
+  spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c)
+
+n_n15_c13_mod%>%
+  spread_draws(b_C13_c)%>%
+  median_hdi(b_C13_c)
+
+n_n15_c13_mod%>%
+  spread_draws(`b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+n_n15_c13_mod%>%
+  spread_draws(`b_shore_distance_m_c:C13_c`)%>%
+  median_hdi(`b_shore_distance_m_c:C13_c`)
+
+
+##using emmeans package: ----
+quantile(lag.sg.sb.bite.cs.nutrientmods$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #59.184 183.740 325.674 
+quantile(lag.sg.sb.bite.cs.nutrientmods$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.246741    3.309259  145.243259 
+
+
+quantile(lag.sg.sb.bite.cs.nutrientmods$N15, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #6.66000 7.92503 8.96400 
+quantile(lag.sg.sb.bite.cs.nutrientmods$N15_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-1.1755836  0.0894467  1.1284164 
+
+
+quantile(lag.sg.sb.bite.cs.nutrientmods$C13, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #6.66000 7.92503 8.96400 
+quantile(lag.sg.sb.bite.cs.nutrientmods$C13_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-1.06195385  0.04561645  0.92435010 
+
+
+#at 10, 50, 90% quantiles: 
+n_n15_c13_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+ #shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25      0.0527    0.0113    0.0947
+#              3.31      0.0594    0.0327    0.0841
+#             145.24      0.0664    0.0258    0.1086
+
+n_n15_c13_mod%>%
+emtrends(~shore_distance_m_c, var = "C13_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c C13_c.trend lower.HPD upper.HPD
+#            -121.25      0.0723    0.0327    0.1163
+#               3.31      0.0534    0.0220    0.0838
+#             145.24      0.0320   -0.0234    0.0850
+
+
+
+#at median n15: 
+n_n15_c13_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                    -0.000218 -0.000518  7.12e-05
+
+n_n15_c13_mod%>%
+emtrends(~C13_c, var = "shore_distance_m_c", at = list(C13_c = c(0.04561645)))
+# C13_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0456                -0.000229  -0.00051  6.98e-05
+
+
+
+##extract effects: C:N-----
+#median hdis:
+cn_n15_c13_mod%>%
+  spread_draws(b_N15_c)%>%
+  median_hdi(b_N15_c)
+
+cn_n15_c13_mod%>%
+  spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c)
+
+cn_n15_c13_mod%>%
+  spread_draws(b_C13_c)%>%
+  median_hdi(b_C13_c)
+
+cn_n15_c13_mod%>%
+  spread_draws(`b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+cn_n15_c13_mod%>%
+  spread_draws(`b_shore_distance_m_c:C13_c`)%>%
+  median_hdi(`b_shore_distance_m_c:C13_c`)
+
+
+##using emmeans package: ----
+
+#at 10, 50, 90% quantiles: 
+cn_n15_c13_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+ #shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#         -121.25       -1.19     -2.17    -0.213
+#               3.31       -1.36     -1.96    -0.790
+#             145.24       -1.57     -2.51    -0.622
+
+cn_n15_c13_mod%>%
+emtrends(~shore_distance_m_c, var = "C13_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c C13_c.trend lower.HPD upper.HPD
+#            -121.25      -1.332     -2.25    -0.379
+#               3.31      -1.052     -1.77    -0.338
+#             145.24      -0.745     -2.02     0.566
+
+
+
+#at median n15: 
+cn_n15_c13_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                   0.0056  -0.00128     0.013
+
+cn_n15_c13_mod%>%
+emtrends(~C13_c, var = "shore_distance_m_c", at = list(C13_c = c(0.04561645)))
+# C13_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0456                  0.00582  -0.00122    0.0129
+
+
+```
+
+###PLOTS H2: nutrient models-------------
+```{r}
+####adjust colors-------
+#get darker color palette for lines:
+#extract the 3 colors and manually darken them:
+#pal<-brewer.pal(3, "PuBu") #"#ECE7F2" "#A6BDDB" "#2B8CBE"
+#reverse order:
+pal<-c( "#ECE7F2", "#A6BDDB")
+
+# Create darker line colors
+line_cols  <- darken(pal, amount = 0.25)
+ribbon_cols <- darken(pal, amount = 0.25)
+
+#also manually darken fill scale for points to match lines:
+far_col<-darken(c("#ECE7F2"), amount = 0.15)
+close_col<-darken(c("#2B8CBE"), amount = 0.15)
+
+
+##%N v n15-------
+##extract effects:
+ce_n_n15<-conditional_effects(n_n15_c13_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n_n15_unscale<-
+  ce_n_n15%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+n15_n_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = N15, y = N_percent)) +
+     geom_ribbon(data = ce_n_n15_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n_n15_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols, name = "")+
+      scale_fill_manual(values = ribbon_cols, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col, high = far_col)+
+    ylab("Seagrass %N")+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.8, .15),
+               legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect()
+    )
+n15_n_plot1
+
+
+#n% vs c13-----------
+##extract effects:
+ce_n_c13<-conditional_effects(n_n15_c13_mod, effects = "C13_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$C13, na.rm = TRUE) #-9.312838
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n_c13_unscale<-
+  ce_n_c13%>%
+  mutate(C13 = C13_c -9.312838,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+c13_n_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = C13, y = N_percent)) +
+     geom_ribbon(data = ce_n_c13_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n_c13_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+         scale_colour_manual(values = line_cols, name = "", guide = guide_legend(order = 2))+
+      scale_fill_manual(values = ribbon_cols, name = "", guide = guide_legend(order = 2))+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+  #scale_fill_gradientn(colours = pubu_dark_continuous(200))+
+    scale_fill_gradient(low = close_col, high = far_col,  guide = guide_colorbar(order = 1))+
+    ylab("Seagrass %N")+
+    xlab(expression(Seagrass~delta^13~C))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position=c(.27, .8),
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+c13_n_plot1
+
+
+
+###C:N v n15--------------
+##extract effects:
+ce_cn_n15<-conditional_effects(cn_n15_c13_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_cn_n15_unscale<-
+  ce_cn_n15%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+n15_cn_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = N15, y = CN)) +
+      geom_ribbon(data = ce_cn_n15_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_cn_n15_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols, name = "")+
+      scale_fill_manual(values = ribbon_cols, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col, high = far_col)+
+    ylab("Seagrass C:N")+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.85, .85),
+               legend.position = "none",
+       legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect(),
+    )
+n15_cn_plot1
+
+#n% vs c13-----------
+##extract effects:
+ce_cn_c13<-conditional_effects(cn_n15_c13_mod, effects = "C13_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs$C13, na.rm = TRUE) #-9.312838
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_cn_c13_unscale<-
+  ce_cn_c13%>%
+  mutate(C13 = C13_c -9.312838,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+c13_cn_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = C13, y = CN)) +
+        geom_ribbon(data = ce_cn_c13_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_cn_c13_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols, name = "")+
+      scale_fill_manual(values = ribbon_cols, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col, high = far_col)+
+    ylab("Seagrass C:N")+
+    xlab(expression(Seagrass~delta^13~C))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position = "none",
+       # legend.position=c(.85, .85),
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect()
+    )
+c13_cn_plot1
+
+
+
+
+####combine and save----------
+n15_seabird_plot1
+c13_seabird_plot1
+n15_cn_plot1
+c13_cn_plot1
+c13_n_plot1
+n15_n_plot1
+
+
+
+
+nutrient_plots1<-plot_grid(n15_seabird_plot1,c13_seabird_plot1, n15_n_plot1,c13_n_plot1, n15_cn_plot1, c13_cn_plot1,
+                           ncol=2)
+nutrient_plots1
+
+
+
+###new arrangement:-----
+
+#extract legend:
+c13_n_plot1_tmp <- c13_n_plot1 +
+  theme(legend.position = "right",
+         legend.box = "vertical",
+        legend.box.just = "center",
+         legend.box.background = element_rect())
+legend <- get_legend(c13_n_plot1_tmp)
+c13_n_plot1_clean <- c13_n_plot1 +
+  theme(legend.position = "none")
+
+bottom_row<-plot_grid(n15_n_plot1, n15_cn_plot1, ncol=2, labels = c('b','c'))
+#top_row<-plot_grid(NULL, n15_seabird_plot1, NULL, labels = c('','a',''),  ncol = 3, rel_widths = c(1, 2, 1))
+top_row<-plot_grid(NULL, n15_seabird_plot1, legend, labels = c('','a',''),  ncol = 3, rel_widths = c(.7, 2,1))
+
+
+nutrient_plots2<-plot_grid(top_row,bottom_row, nrow = 2)
+nutrient_plots2
+
+
+ggsave(nutrient_plots2, filename = "../Output files/n15_plots_3_panel.jpg", width = 10, height = 8)
+
+
+#now with c13
+bottom_row_c<-plot_grid(c13_n_plot1_clean, c13_cn_plot1, ncol=2, labels = c('b','c'))
+#top_row_c<-plot_grid(NULL, c13_seabird_plot1, NULL, labels = c('','a',''),  ncol = 3, rel_widths = c(1, 2, 1))
+top_row_c<-plot_grid(NULL, c13_seabird_plot1, legend, labels = c('','a',''),  ncol = 3, rel_widths = c(1, 2,1))
+
+nutrient_plots2_c<-plot_grid(top_row_c,bottom_row_c, nrow = 2)
+nutrient_plots2_c
+
+
+ggsave(nutrient_plots2_c, filename = "../Output files/c13_plots_3_panel.jpg",  width = 10, height = 8)
+
+
+
+```
+
+
+###------Analysis: Seagrass structure: shoot density-------
+```{r}
+
+#convert number of shoots to a density. so this is # shoot/ 20 x 20 cm quadrat (= 400 cm^2 or .04 m^2). So need to divide by .04
+lag.sg.sb.bite.cs.shoots<-
+  lag.sg.sb.bite.cs%>%
+  rowwise()%>%
+  mutate(shoot_dens_m2 = num_shoot/.04)%>%
+  ungroup()
+lag.sg.sb.bite.cs.shoots  
+
+
+##run with brms-----
+shoot_dens_int_mod<-
+  brm(shoot_dens_m2 ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.shoots, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/shoot_dens_int_mod") 
+
+print(shoot_dens_int_mod)
+pp_check(shoot_dens_int_mod) #looks good
+plot(shoot_dens_int_mod, ask = FALSE) #looks good
+
+hypothesis(shoot_dens_int_mod, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#(N15_c) > 0	64.64	43.18	-5.45	136.43	14.50	0.94	
+#(shore_distance_m_c) < 0	-1.54	0.52	-2.39	-0.68	499.00	1.00	*
+#(N15_c:shore_dist... < 0	-0.27	0.40	-0.92	0.37	3.04	0.75		
+
+plot(conditional_effects(shoot_dens_int_mod), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:
+shoot_dens_int_mod_draws <- shoot_dens_int_mod %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)
+
+shoot_dens_int_mod_draws%>%
+  median_hdi(b_N15_c)
+
+shoot_dens_int_mod_draws%>%
+  median_hdi(b_shore_distance_m_c)
+
+shoot_dens_int_mod_draws%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+#effects of n15 at certain distances to shore using spread draws: 
+dist_vals <- quantile(lag.sg.sb.bite.cs.shoots$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #10, 50, 90% quantile
+
+slope_draws <- shoot_dens_int_mod_draws %>%
+  crossing(shore_distance_m_c = dist_vals) %>%
+  mutate(n15_effect = b_N15_c + `b_N15_c:shore_distance_m_c` * shore_distance_m_c)
+
+slope_draws%>%
+  group_by(shore_distance_m_c) %>%
+  median_hdi(n15_effect, .width = 0.95)
+#***this is identical to using emmeans below - so use that because it's cleaner
+
+##using emmeans package: 
+range(lag.sg.sb.bite.cs.shoots$shore_distance_m_c, na.rm=TRUE) # -133.4507  179.8793
+mean(lag.sg.sb.bite.cs.shoots$shore_distance_m_c, na.rm=TRUE) #0
+
+range(lag.sg.sb.bite.cs.shoots$shore_distance_m, na.rm=TRUE) # 46.98 360.31
+mean(lag.sg.sb.bite.cs.shoots$shore_distance_m, na.rm=TRUE) #180.4307
+
+quantile(lag.sg.sb.bite.cs.shoots$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #59.184 183.740 325.674 
+quantile(lag.sg.sb.bite.cs.shoots$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.246741    3.309259  145.243259 
+
+
+quantile(lag.sg.sb.bite.cs.shoots$N15, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #6.66000 7.92503 8.96400 
+quantile(lag.sg.sb.bite.cs.shoots$N15_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-1.1755836  0.0894467  1.1284164 
+
+
+#at min, mean, max distances, these are the effects of seabirds on sg n15: 
+shoot_dens_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-133.4507, 0, 179.8793))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#               -133       100.1     -50.9       241
+#                  0        63.9     -19.4       147
+#                180        16.3    -131.5       166
+
+#at 10, 50, 90% quantiles: 
+shoot_dens_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25        96.7     -42.3       234
+#               3.31        62.9     -21.9       144
+#             145.24        25.9    -107.3       148
+
+
+#at median n15: 
+shoot_dens_int_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                    -1.56     -2.56    -0.543
+
+
+
+#plot partialized residuals total effect-----
+#me_n15sb_int<-conditional_effects(n15_seabird_mod2, prob = .95, effects = 'seabird_biomass_island_c:shore_distance_m_c', plot = FALSE)[[1]]
+emmip(shoot_dens_int_mod, shore_distance_m_c~N15_c , cov.reduce = range)
+# For numeric variables, mean + (-1:1) * SD are used as conditions in emmip.
+#-159.43
+#138.558
+
+
+```
+
+
+###------Analysis: seagrass structure: aboveground biomass-------
+```{r}
+
+#convert biomass in g to g/m2. so this is # shoot/ 20 x 20 cm quadrat (= 400 cm^2 or .04 m^2). So need to divide by .04
+lag.sg.sb.bite.cs.bio<-
+  lag.sg.sb.bite.cs%>%
+  rowwise()%>%
+  mutate(ABG_biomass_g_m2 = ABG_biomass_g/.04)%>%
+  ungroup()
+
+
+
+##run with brms-----
+agb_int_mod<-
+  brm(ABG_biomass_g_m2 ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs.bio, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/agb_int_mod") 
+
+print(agb_int_mod)
+pp_check(agb_int_mod) #looks good
+plot(agb_int_mod, ask = FALSE) #looks good
+
+
+hypothesis(agb_int_mod, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#(N15_c) > 0	5.67	9.78	-10.37	21.96	2.53	0.72	
+#(shore_distance_m_c) < 0	-0.38	0.11	-0.55	-0.21	3999.00	1.00	*
+#(N15_c:shore_dist... < 0	0.05	0.10	-0.11	0.21	0.45	0.31	
+
+plot(conditional_effects(agb_int_mod), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:
+agb_int_mod %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(b_N15_c)
+
+agb_int_mod %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(b_shore_distance_m_c)
+
+agb_int_mod %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+
+##using emmeans package: 
+#all ranges and quantiles same as for shoot density (same dataset)
+
+#at 10, 50, 90% quantiles: 
+agb_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25       -0.16     -31.6      31.4
+#               3.31        5.88     -13.4      24.8
+#             145.24       12.61     -18.1      44.3
+
+
+#at median n15: 
+agb_int_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                   -0.376    -0.593    -0.175
+
+
+
+```
+
+####PLOTS: shoot density and ABG--------------------
+```{r}
+###assign new colors------
+brewer.pal(n = 3, name = "Greens")
+#"#E5F5E0" "#A1D99B" "#31A354"
+
+green.pal<-c( "#E5F5E0", "#A1D99B")
+#also manually darken fill scale for points to match lines:
+far_col_gr<-darken(c("#E5F5E0"), amount = 0.15)
+close_col_gr<-darken(c("#31A354"), amount = 0.15)
+
+
+# Create darker line colors
+#line_cols_gr  <- darken(green.pal, amount = 0.15)
+#ribbon_cols_gr <- darken(green.pal, amount = 0.15)
+line_cols_gr  <- c(far_col_gr,close_col_gr) 
+ribbon_cols_gr <- c(far_col_gr,close_col_gr) 
+
+
+
+
+##shoot density v n15-------
+
+##extract effects:
+ce_n15_shoots<-conditional_effects(shoot_dens_int_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs.shoots$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.sb.bite.cs.shoots$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_shoots_unscale<-
+  ce_n15_shoots%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+shoots_n15_plot1<-
+lag.sg.sb.bite.cs.shoots %>%
+  ggplot(aes(x = N15, y = shoot_dens_m2)) +
+     geom_ribbon(data = ce_n15_shoots_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_shoots_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_gr, name = "")+
+      scale_fill_manual(values = ribbon_cols_gr, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col_gr, high = far_col_gr)+
+    ylab(expression(Shoot~density~("#"~m^-2)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.27, .85),
+              legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+shoots_n15_plot1
+
+
+####abg---------
+##extract effects:
+ce_n15_abg<-conditional_effects(agb_int_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.sb.bite.cs.bio$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.sb.bite.cs.bio$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_abg_unscale<-
+  ce_n15_abg%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+abg_n15_plot1<-
+lag.sg.sb.bite.cs.bio %>%
+  ggplot(aes(x = N15, y = ABG_biomass_g_m2)) +
+  geom_ribbon(data = ce_n15_abg_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_abg_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_gr, name = "")+
+      scale_fill_manual(values = ribbon_cols_gr, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    scale_fill_gradient(low = close_col_gr, high = far_col_gr)+
+    ylab(expression(Aboveground~ biomass~(g~m^-2)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position=c(.27, .8),
+          # legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+abg_n15_plot1
+
+
+
+```
+
+
+
+###------herbivory: average bites per shoot-------
+```{r}
+
+##average bites per shoot with  brms-----
+avg_bites_shoot_int_mod<-
+  brm(fish_bite_shoot ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.cs, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/avg_bites_shoot_int_mod") 
+
+print(avg_bites_shoot_int_mod)
+pp_check(avg_bites_shoot_int_mod) #looks bad - huge spike close to 0 and then long tail, not picked up by distibution....try a different one. 
+plot(avg_bites_shoot_int_mod, ask = FALSE) #looks good
+
+
+hist(lag.sg.sb.bite.cs$fish_bite_shoot) #yup, 0-inflated (or at least inflated near 0) with long tail....
+range(lag.sg.sb.bite.cs$fish_bite_shoot) #0 to 12.... but not whole numbers so can't use poisson. 
+hist(log(lag.sg.sb.bite.cs$fish_bite_shoot+1)) #log likely won't help - still same distribution. 
+#gamma requires response > 0....
+
+#tried a few options, hurdle lognormal looked best***
+
+#hurdle lognormal, with predictors in both 0 and non-0 components:---
+avg_bites_shoot_int_mod_hurd2<-
+  brm(bf(fish_bite_shoot ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+         hu~  N15_c*shore_distance_m_c  + (1|island:siteID:transectID)),
+                data=lag.sg.sb.bite.cs, family =  hurdle_lognormal(),
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/avg_bites_shoot_int_mod_hurd2") #worked**
+print(avg_bites_shoot_int_mod_hurd2)
+pp_check(avg_bites_shoot_int_mod_hurd2) #looks good now!
+plot(avg_bites_shoot_int_mod_hurd2, ask = FALSE) #looks good
+
+
+#looks best: 
+hypothesis(avg_bites_shoot_int_mod_hurd2, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#(N15_c) > 0	-0.29	0.14	-0.53	-0.06	0.02	0.02	
+#(shore_distance_m_c) < 0	0.00	0.00	0.00	0.00	3.21	0.76	
+#(N15_c:shore_dist... < 0	0.00	0.00	0.00	0.00	0.47	0.32	
+
+#and 0-component:
+hypothesis(avg_bites_shoot_int_mod_hurd2, c("hu_N15_c>0", #
+                                "hu_shore_distance_m_c<0",#
+                                 "hu_N15_c:shore_distance_m_c<0")) #
+#(hu_N15_c) > 0	-0.30	0.66	-1.42	0.73	0.47	0.32	
+#(hu_shore_distanc... < 0	0.01	0.01	0.00	0.03	0.02	0.02	
+#(hu_N15_c:shore_d... < 0	0.00	0.01	-0.01	0.01	0.45	0.31	
+
+
+#SO: non-0 component of herbivory driven by n15, while 0-component driven by distance to shore (increasing probabiliy of 0 with inreasing distance to shore....so more likely to be at least some herbivory close to shore)
+plot(conditional_effects(avg_bites_shoot_int_mod_hurd2), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:but need to exp because log distribution for positive component:
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(b_N15_c))
+
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(b_shore_distance_m_c))
+
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(`b_N15_c:shore_distance_m_c`))
+
+#and repeat for hu component - need to exponeniate and this gives the times increase/decrease in odds of 0 with each one unit increase in x:
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_hu_N15_c)%>%
+  median_hdi(exp(b_hu_N15_c))
+
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_hu_shore_distance_m_c)%>%
+  median_hdi(exp(b_hu_shore_distance_m_c))
+
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(`b_hu_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(`b_hu_N15_c:shore_distance_m_c`))
+
+
+avg_bites_shoot_int_mod_hurd2 %>%
+  spread_draws(b_hu_shore_distance_m_c)%>%
+  median_hdi(exp(b_hu_shore_distance_m_c*10))
+#for 10-m increase: 1.129314	0.9787511	1.342478	
+
+
+##using emmeans package: 
+#can use above ranges and quantiles because same daatset as shoot density, abg, and nutrients:
+
+
+#at 10, 50, 90% quantiles: 
+avg_bites_shoot_int_mod_hurd2%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25      -0.370    -0.854   0.07915
+#               3.31      -0.288    -0.568  -0.00936
+#             145.24      -0.201    -0.678   0.25890
+
+#really not much difference in distance. just report median: need to exponentiate and subtract from 1 to get %decrease
+1-exp(-0.288) #0.2502384
+1-exp(-0.568) #0.4333424
+1-exp(-0.00936)#0.009316332
+
+#or just use outputs from median_hdi to match hu:
+1-0.7484509 #0.2515491
+1-0.5490011 #0.4509989
+1-0.968407 #0.031593
+
+#at median n15: 
+avg_bites_shoot_int_mod_hurd2%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                   -0.376    -0.593    -0.175
+
+```
+
+
+###------Analysis: herbivory: average area removed per quadrat (m2)-------
+```{r}
+ 
+#convert average area removed per bite to total area removed per m2:-----
+#use cm/m2 because mm gives crazy high numbers
+lag.sg.sb.bite.size.cs.herb<-
+  lag.sg.sb.bite.size.cs%>%
+  rowwise()%>%
+  #calculate area removed (based on half-circle, with what we measured = diameter):
+  mutate(avg_bitesize_quadrat_cm_area = (pi*avg_bitesize_quadrat_cm^2)/8)%>%
+  mutate(tot_area_removed_cm2_per_m2 = avg_bitesize_quadrat_cm_area*fish_bite_shoot*(num_shoot/.04))%>% #divide by .04 for shoot density*
+    mutate(tot_area_removed_cm2_per_m2 = replace_na(tot_area_removed_cm2_per_m2, 0))%>% #if missing data that should be because no bites, so fill in 0s
+  #and with the area calculated BEFORE averagivng for quadrat:
+    mutate(tot_area_removed_cm2_per_m2_2 = avg_bitearea_quadrat_cm*fish_bite_shoot*(num_shoot/.04))%>% #divide by .04 for shoot density*
+    mutate(tot_area_removed_cm2_per_m2_2 = replace_na(tot_area_removed_cm2_per_m2_2, 0))%>% #if missing data that should be because no bites, so fill in 0s
+  ungroup()
+
+#note: if then want to convert cm2 to m2, need to divide by 10000
+
+lag.sg.sb.bite.size.cs.herb%>%
+  ggplot(aes(x = fish_bite_shoot, y  = tot_area_removed_cm2_per_m2))+
+  geom_point(alpha = .2)
+
+
+lag.sg.sb.bite.size.cs.herb%>%
+  ggplot(aes(x = tot_area_removed_cm2_per_m2_2, y  = tot_area_removed_cm2_per_m2))+
+  geom_point(alpha = .2)
+#nearly identical****
+
+lag.sg.sb.bite.size.cs.herb%>%
+  select(quadratID, fish_bite_shoot, avg_bitesize_quadrat_cm, tot_area_removed_cm2_per_m2)
+#MISISNG DATA FOR : NE1.T2.Q2.L
+
+#checked data - this is missing* so remove from dataset for this analysis:
+lag.sg.sb.bite.size.cs.herb2<-
+lag.sg.sb.bite.size.cs.herb%>%
+  filter(quadratID != "NE1.T2.Q2.L")
+lag.sg.sb.bite.size.cs.herb2
+#now 107 rows....
+
+##total area removed per quadrat with  brms-----
+tot_area_removed_bites_int_mod<-
+  brm(tot_area_removed_cm2_per_m2 ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.sb.bite.size.cs.herb2, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/tot_area_removed_bites_int_mod") 
+
+print(tot_area_removed_bites_int_mod)
+pp_check(tot_area_removed_bites_int_mod) #looks bad - probably use the same distribution as bite rate above
+plot(tot_area_removed_bites_int_mod, ask = FALSE) #looks good
+
+
+#hurdle lognormal with predictors in 0 componen::---
+
+tot_area_removed_bites_int_mod_hurd2b<-
+  brm(bf(tot_area_removed_cm2_per_m2_2 ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+         hu~  N15_c*shore_distance_m_c  + (1|island:siteID:transectID)),
+                data=lag.sg.sb.bite.size.cs.herb2, family =  hurdle_lognormal(),
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/tot_area_removed_bites_int_mod_hurd2b") #worked**
+print(tot_area_removed_bites_int_mod_hurd2b)
+pp_check(tot_area_removed_bites_int_mod_hurd2b) #looks good still
+plot(tot_area_removed_bites_int_mod_hurd2b, ask = FALSE) #looks good
+
+
+#looks best: 
+hypothesis(tot_area_removed_bites_int_mod_hurd2b, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#(N15_c) > 0	-0.27	0.16	-0.52	-0.01	0.05	0.05	
+#(shore_distance_m_c) < 0	0.00	0.00	0.00	0.00	7.03	0.88	
+#(N15_c:shore_dist... < 0	0.00	0.00	0.00	0.00	0.54	0.35	
+
+#nearly identical to above***
+
+#and 0-component:
+hypothesis(tot_area_removed_bites_int_mod_hurd2b, c("hu_N15_c>0", #
+                                "hu_shore_distance_m_c<0",#
+                                 "hu_N15_c:shore_distance_m_c<0")) #
+#(hu_N15_c) > 0	-0.32	0.66	-1.44	0.71	0.46	0.32	
+#(hu_shore_distanc... < 0	0.01	0.01	0.00	0.03	0.02	0.02	
+#(hu_N15_c:shore_d... < 0	0.00	0.01	-0.01	0.01	0.44	0.31	
+
+#again nearly identical - so doesn't actually matter if calculate area removed from bite size before or after averaging per quadrat
+
+
+plot(conditional_effects(tot_area_removed_bites_int_mod_hurd2b), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:but need to exp because log distribution for positive component:
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(b_N15_c))
+
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(b_shore_distance_m_c))
+
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(b_Intercept, b_N15_c, b_shore_distance_m_c, `b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(`b_N15_c:shore_distance_m_c`))
+
+#and repeat for hu component - need to exponeniate and this gives the times increase/decrease in odds of 0 with each one unit increase in x:
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(b_hu_N15_c)%>%
+  median_hdi(exp(b_hu_N15_c))
+
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(b_hu_shore_distance_m_c)%>%
+  median_hdi(exp(b_hu_shore_distance_m_c))
+
+tot_area_removed_bites_int_mod_hurd2b %>%
+  spread_draws(`b_hu_N15_c:shore_distance_m_c`)%>%
+  median_hdi(exp(`b_hu_N15_c:shore_distance_m_c`))
+
+
+##using emmeans package: 
+#can use above ranges and quantiles because same daatset as shoot density, abg, and nutrients:
+
+
+#at 10, 50, 90% quantiles: 
+tot_area_removed_bites_int_mod_hurd2b%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+#shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25      -0.339    -0.853    0.1455
+#               3.31      -0.265    -0.580    0.0384
+#             145.24      -0.178    -0.721    0.3293
+
+#really not much difference in distance. just report median: need to exponentiate and subtract from 1 to get %decrease
+1-exp(-0.265) #0.2327941
+1-exp(-0.580) #0.4401016
+1-exp(0.0384)#-0.03914681
+
+#or just use outputs from median_hdi to match hu:
+1-0.7651603 #0.2348397
+1-0.5488322 #0.4511678
+1-1.024819 #-0.024819
+
+#at median n15: 
+tot_area_removed_bites_int_mod_hurd2b%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+#  N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                 -0.00181  -0.00528   0.00143
+
+#from above median_hdi:
+1-0.9981323 #0.0018677
+1-0.9949745 #0.0050255
+1-1.001622 #-0.001622
+
+```
+
+
+#####-----PLOTS: HERBIVORY---------#####
+https://www.andrewheiss.com/blog/2022/05/09/hurdle-lognormal-gaussian-brms/
+```{r}
+avg_bites_shoot_int_mod_hurd2
+tot_area_removed_bites_int_mod_hurd2b
+
+plot(conditional_effects(avg_bites_shoot_int_mod_hurd2), ask = FALSE, points = TRUE)
+plot(conditional_effects(avg_bites_shoot_int_mod_hurd2, resp = "response"), ask = FALSE, points = TRUE)
+
+
+plot(conditional_effects(avg_bites_shoot_int_mod_hurd2, dpar = "mu"), ask = FALSE, points = TRUE)
+plot(conditional_effects(avg_bites_shoot_int_mod_hurd2, dpar = "hu"), ask = FALSE, points = TRUE)
+
+
+plot(conditional_effects(tot_area_removed_bites_int_mod_hurd2b), ask = FALSE, points = TRUE)
+plot(conditional_effects(tot_area_removed_bites_int_mod_hurd2b, dpar = "mu"), ask = FALSE, points = TRUE)
+plot(conditional_effects(tot_area_removed_bites_int_mod_hurd2b, dpar = "hu"), ask = FALSE, points = TRUE)
+
+
+###adjust colors------
+#extract the 3 colors and manually darken them:
+pal_or<-brewer.pal(3, "YlOrRd") #""#FFEDA0" "#FEB24C" "#F03B20"
+#reverse order:
+pal_or<-c( "#FEB24C", "#F03B20")
+
+#manually darken fill scale for points to match lines:
+far_col_or<-darken(c("#FFEDA0"), amount = 0.15)
+#close_col_or<-darken(c("#F03B20"), amount = 0.15)
+close_col_or<-c("#F03B20")
+
+# Create darker line colors
+#line_cols_or  <- darken(pal_or, amount = 0.15)
+#ribbon_cols_or <- darken(pal_or, amount = 0.15)
+mid_col_or<-lighten("#FEB24C", amount = .1)
+line_cols_or<-c(mid_col_or, close_col_or)
+ribbon_cols_or<-c("#FEB24C", "#F03B20")
+
+
+
+###plots for bites per shoot ( this incorporates both hu and mu components)-----------
+##extract effects:
+ce_n15_bites<-conditional_effects(avg_bites_shoot_int_mod_hurd2, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+mean(lag.sg.sb.bite.cs$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.sb.bite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_bites_unscale<-
+  ce_n15_bites%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+bites_n15_plot1<-
+lag.sg.sb.bite.cs %>%
+  ggplot(aes(x = N15, y = fish_bite_shoot)) +
+  # geom_ribbon(data = ce_n15_bites_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = shore_fact), lwd = 0, alpha = .5) +
+#geom_line(data = ce_n15_bites_unscale, aes(y = estimate__, colour = shore_fact), lwd = 2) +
+    #scale_colour_brewer(direction = -1, name = "", palette = "YlOrRd")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "YlOrRd")+#"YlOrRd"
+   # new_scale_fill()+
+    #   geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+    #   scale_fill_distiller(direction = -1,  palette = "YlOrRd" )+ #"YlOrRd"
+     geom_ribbon(data = ce_n15_bites_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .2) +
+geom_line(data = ce_n15_bites_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_or, name = "")+
+      scale_fill_manual(values = ribbon_cols_or, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+     #  scale_fill_distiller(direction = -1,  palette = "PuBu" )+ #"YlOrRd"
+    #scale_fill_gradient(low = close_col_or, high = far_col_or)+
+       scale_fill_distiller(direction = -1,  palette = "YlOrRd" )+ #"YlOrRd"
+    ylab(expression(Fish~bites~("#"~shoot^-1)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.85, .85),
+           legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_rect(),
+        legend.background = element_blank()
+    )
+bites_n15_plot1
+#n = 107
+
+
+
+###plots for total area removed ( this incorporates both hu and mu components)-----------
+##extract effects:
+ce_n15_area<-conditional_effects(tot_area_removed_bites_int_mod_hurd2b, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+mean(lag.sg.sb.bite.size.cs.herb2 $N15, na.rm = TRUE) #7.842525
+mean(lag.sg.sb.bite.size.cs.herb2 $shore_distance_m) # 181.0269
+
+##new labels:
+ce_n15_area_unscale<-
+  ce_n15_area%>%
+  mutate(N15 = N15_c + 7.842525,
+         shore_distance_m =shore_distance_m_c + 181.0269, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+area_n15_plot1<-
+lag.sg.sb.bite.size.cs.herb2 %>%
+  ggplot(aes(x = N15, y = tot_area_removed_cm2_per_m2_2)) +
+geom_ribbon(data = ce_n15_area_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .2) +
+geom_line(data = ce_n15_area_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+      scale_colour_manual(values = line_cols_or, name = "")+
+      scale_fill_manual(values = ribbon_cols_or, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+   # scale_fill_gradient(low = close_col_or, high = far_col_or)+
+       scale_fill_distiller(direction = -1,  palette = "YlOrRd" )+ #"YlOrRd"
+    ylab(expression(Seagrass~removed~by~herbivory~(cm^2~m^-2)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position=c(.7, .8),
+         #  legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+area_n15_plot1
+
+
+
+###combine and save-----------
+area_n15_plot1
+bites_n15_plot1
+
+
+herbivory_plots<-plot_grid(bites_n15_plot1, area_n15_plot1,  nrow = 1, labels = c("a", "b"))
+herbivory_plots
+
+
+ggsave(herbivory_plots, filename = "../Output files/herbivory_plots_orange.jpg", width = 12, height = 5)
+
+
+```
+
+
+###------Analysis: seagrass growth rates (cm/day/shoot)-------
+```{r}
+
+#raw growth rates are in cm  (note from above)
+
+##run with brms-----
+avg_growth_int_mod<-
+  brm(avg_daily_growth ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.nut.leaves.struct.sb.prod.fishbite.cs, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/avg_growth_int_mod") # WORKED*
+
+print(avg_growth_int_mod)
+pp_check(avg_growth_int_mod) #looks good
+plot(avg_growth_int_mod, ask = FALSE) #looks good
+hypothesis(avg_growth_int_mod, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+#this changed quite a bit - n15 jumped from .72 down to .44**
+
+#(N15_c) > 0	0	0.02	-0.02	0.03	1.47	0.6	
+#(shore_distance_m_c) < 0	0	0.00	0.00	0.00	999.00	1.0	*
+#(N15_c:shore_dist... < 0	0	0.00	0.00	0.00	9.44	0.9		
+
+plot(conditional_effects(avg_growth_int_mod), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:
+avg_growth_int_mod %>%
+  spread_draws(b_N15_c)%>%
+  median_hdi(b_N15_c)
+
+avg_growth_int_mod%>%
+    spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c)
+
+avg_growth_int_mod%>%
+    spread_draws(`b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+#still all very close to 0.....
+
+
+##using emmeans package: 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #58.823 183.740 323.201 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.478111    3.438889  142.899889 
+
+
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #6.731000 7.962515 9.107007 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-1.1319125  0.0996027  1.2440949 
+
+
+#at 10, 50, 90% quantiles: 
+avg_growth_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.478111, 3.438889, 142.899889))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.48     0.02465   -0.0248    0.0730
+#               3.44     0.00325   -0.0259    0.0341
+#             142.90    -0.02066   -0.0626    0.0219
+
+
+#at median n15: 
+avg_growth_int_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0996027)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0996                -0.000464 -0.000774 -0.000176
+
+
+```
+
+
+##-----ANALYSIS: growth rates - now with total above ground production------
+```{r}
+
+#convert to mm or cm/m2----
+lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2<-
+  lag.sg.nut.leaves.struct.sb.prod.fishbite.cs%>%
+  mutate(ag_prod_cm_m2 = ag_prod/.04)
+
+range(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2$ag_prod_cm_m2)
+
+##run with brms-----
+ag_prod_int_mod<-
+  brm(ag_prod_cm_m2 ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/ag_prod_int_mod") 
+
+print(ag_prod_int_mod)
+pp_check(ag_prod_int_mod) #looks good
+plot(ag_prod_int_mod, ask = FALSE) #looks good
+hypothesis(ag_prod_int_mod, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#N15_c) > 0	40.73	32.02	-12.10	93.42	8.93	0.9	
+#(shore_distance_m_c) < 0	-1.41	0.33	-1.96	-0.86	7999.00	1.0	*
+#(N15_c:shore_dist... < 0	-0.35	0.28	-0.81	0.10	9.03	0.9	
+
+plot(conditional_effects(ag_prod_int_mod), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:
+ag_prod_int_mod %>%
+  spread_draws(b_N15_c)%>%
+  median_hdi(b_N15_c)
+
+ag_prod_int_mod%>%
+    spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c)
+
+ag_prod_int_mod%>%
+    spread_draws(`b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+
+##using emmeans package: 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #59.184 183.740 325.674 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-121.246741    3.309259  145.243259 
+
+
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #6.66000 7.92503 8.96400 
+quantile(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15_c, probs = c(0.1, 0.5, 0.9), na.rm = TRUE) #-1.1755836  0.0894467  1.1284164 
+
+
+#at 10, 50, 90% quantiles: 
+ag_prod_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25        83.4     -19.3     183.9
+#               3.31        39.4     -23.6     100.2
+#             145.24       -10.1    -101.9      75.9
+
+
+#at median n15: 
+ag_prod_int_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+# 0.0894                    -1.44     -2.12    -0.794
+
+```
+
+
+####PLOTS: seagrass growth--------------------
+```{r}
+
+#colors scheme from above
+
+##average shoot growth v n15-------
+
+##extract effects:
+ce_n15_avg_growth<-conditional_effects(avg_growth_int_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_avg_growth_unscale<-
+  ce_n15_avg_growth%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+avg_growth_n15_plot1<-
+lag.sg.nut.leaves.struct.sb.prod.fishbite.cs %>%
+  ggplot(aes(x = N15, y = avg_daily_growth)) +
+
+ geom_ribbon(data = ce_n15_avg_growth_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_avg_growth_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_gr, name = "")+
+      scale_fill_manual(values = ribbon_cols_gr, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+    scale_fill_gradient(low = close_col_gr, high = far_col_gr)+
+    ylab(expression(Daily~growth~rate~(cm~day^-1~shoot^-1)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.27, .85),
+           legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+avg_growth_n15_plot1
+#n = 72
+
+
+
+##total ag production v n15-------
+
+##extract effects:
+ce_n15_ag_prod<-conditional_effects(ag_prod_int_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_ag_prod_unscale<-
+  ce_n15_ag_prod%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+ag_prod_n15_plot1<-
+lag.sg.nut.leaves.struct.sb.prod.fishbite.cs.prodm2 %>%
+  ggplot(aes(x = N15, y = ag_prod_cm_m2)) +
+ geom_ribbon(data = ce_n15_ag_prod_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_ag_prod_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_gr, name = "")+
+      scale_fill_manual(values = ribbon_cols_gr, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+    scale_fill_gradient(low = close_col_gr, high = far_col_gr)+
+      ylab(expression(Aboveground~production~(cm~m^-2~day^-1)))+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.27, .85),
+           legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+ag_prod_n15_plot1
+#n = 72
+
+
+```
+
+
+###-----ANALYSIS: leaf length-----
+```{r}
+
+##run with brms-----
+leaf_length_int_mod<-
+  brm(avg_leaf_length ~   N15_c*shore_distance_m_c  + (1|island:siteID:transectID),
+                data=lag.sg.nut.leaves.struct.sb.prod.fishbite.cs, 
+              iter = 3000, warmup = 1000, cores=4, chains = 4, 
+                  control = list(adapt_delta = 0.999, max_treedepth=15), 
+                file = "../Output files/leaf_length_int_mod") 
+
+print(leaf_length_int_mod)
+pp_check(leaf_length_int_mod) #looks good
+plot(leaf_length_int_mod, ask = FALSE) #looks good
+
+hypothesis(leaf_length_int_mod, c("N15_c>0", #
+                                "shore_distance_m_c<0",#
+                                 "N15_c:shore_distance_m_c<0")) #
+
+#(N15_c) > 0	0.06	0.09	-0.09	0.21	2.91	0.74	
+#(shore_distance_m_c) < 0	0.00	0.00	0.00	0.00	77.43	0.99	*
+#(N15_c:shore_dist... < 0	0.00	0.00	0.00	0.00	1.86	0.65	
+
+plot(conditional_effects(leaf_length_int_mod), ask = FALSE, points = TRUE)
+
+
+##extract effects-----
+#median hdis:
+leaf_length_int_mod %>%
+  spread_draws(b_N15_c)%>%
+  median_hdi(b_N15_c)
+
+leaf_length_int_mod%>%
+    spread_draws(b_shore_distance_m_c)%>%
+  median_hdi(b_shore_distance_m_c)
+
+leaf_length_int_mod%>%
+    spread_draws(`b_N15_c:shore_distance_m_c`)%>%
+  median_hdi(`b_N15_c:shore_distance_m_c`)
+
+
+##using emmeans package: 
+#at 10, 50, 90% quantiles: 
+leaf_length_int_mod%>%
+emtrends(~shore_distance_m_c, var = "N15_c", at = list(shore_distance_m_c = c(-121.246741, 3.309259, 145.243259))) #, type = "response", - need to tell emmeans log-transformed to get response to work: 
+# shore_distance_m_c N15_c.trend lower.HPD upper.HPD
+#            -121.25      0.0933    -0.198     0.387
+#               3.31      0.0574    -0.120     0.240
+#             145.24      0.0164    -0.239     0.256
+
+
+#at median n15: 
+leaf_length_int_mod%>%
+emtrends(~N15_c, var = "shore_distance_m_c", at = list(N15_c = c(0.0894467)))
+# N15_c shore_distance_m_c.trend lower.HPD upper.HPD
+#  0.0894                 -0.00209  -0.00386 -0.000288
+
+```
+
+
+####PLOTS: leaf length--------------------
+```{r}
+##leaf length v n15-------
+
+##extract effects:
+ce_n15_leaf_length<-conditional_effects(leaf_length_int_mod, effects = "N15_c:shore_distance_m_c", int_conditions = list(shore_distance_m_c = c(-121.246741,   145.243259 )), plot = FALSE)[[1]]
+
+
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$N15, na.rm = TRUE) #7.835584
+mean(lag.sg.nut.leaves.struct.sb.prod.fishbite.cs$shore_distance_m) # 180.4307
+
+##new labels:
+ce_n15_leaf_length_unscale<-
+  ce_n15_leaf_length%>%
+  mutate(N15 = N15_c + 7.835584,
+         shore_distance_m =shore_distance_m_c + 180.4307, 
+         shore_fact = as.factor(round(shore_distance_m_c, 0)))%>%
+  mutate(shore_fact = fct_recode(shore_fact, close = "-121", far = "145")) #%>%
+ # mutate(shore_fact = fct_relevel(shore_fact, "high", "low"))
+
+
+leaf_length_n15_plot1<-
+lag.sg.nut.leaves.struct.sb.prod.fishbite.cs %>%
+  ggplot(aes(x = N15, y = avg_leaf_length)) +
+    # geom_ribbon(data = ce_n15_leaf_length_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = shore_fact), lwd = 0, alpha = .5) +
+#geom_line(data = ce_n15_leaf_length_unscale, aes(y = estimate__, colour = shore_fact), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "Greens")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "Greens")+#"YlOrRd"
+   # new_scale_fill()+
+     #  geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+      # scale_fill_distiller(direction = -1,  palette = "Greens" )+ #"YlOrRd"
+  geom_ribbon(data = ce_n15_leaf_length_unscale, aes(y = estimate__, ymin = lower__, ymax = upper__, fill = forcats::fct_rev(shore_fact)), lwd = 0, alpha = .5) +
+geom_line(data = ce_n15_leaf_length_unscale, aes(y = estimate__, colour = forcats::fct_rev(shore_fact)), lwd = 2) +
+   # scale_colour_brewer(direction = -1, name = "", palette = "PuBu")+#"YlOrRd"
+ # scale_fill_brewer(direction = -1,  name = "", palette = "PuBu")+#"YlOrRd"
+      scale_colour_manual(values = line_cols_gr, name = "")+
+      scale_fill_manual(values = ribbon_cols_gr, name = "")+
+    new_scale_fill()+
+       geom_point(aes(fill =  shore_distance_m), pch = 21, size = 2, alpha = .9) + 
+    scale_fill_gradient(low = close_col_gr, high = far_col_gr)+
+    ylab("Average leaf length (cm)")+
+    xlab(expression(Seagrass~delta^15~N))+
+  labs(fill = "Distance to shore (m)")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+       # legend.position=c(.27, .85),
+           legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank()
+    )
+leaf_length_n15_plot1
+#n = 72
+
+
+#so all structure plots = shoots_n15_plot1, abg_n15_plot1, leaf_length_n15_plot1
+
+
+```
+
+
+
+###combine and save structure and productivity plots:
+```{r}
+
+###extract legend:
+abg_n15_plot1_tmp <- abg_n15_plot1 +
+  theme(legend.position = "right",
+         legend.box = "vertical",
+        legend.box.just = "center",
+         legend.box.background = element_rect())
+legend_sg <- get_legend(abg_n15_plot1_tmp)
+abg_n15_plot1_clean <- abg_n15_plot1 +
+  theme(legend.position = "none")
+
+mid_row_sg<-plot_grid(leaf_length_n15_plot1,avg_growth_n15_plot1, ncol=2, labels = c('c','d'), align = 'v', axis = 'l')
+top_row_sg<-plot_grid(shoots_n15_plot1,abg_n15_plot1_clean, ncol=2, labels = c('a','b'),  align = 'v', axis = 'l')
+
+bottom_row_agp<-plot_grid(NULL, ag_prod_n15_plot1, legend_sg, labels = c('','e',''),  ncol = 3, rel_widths = c(.7, 2,1))
+
+
+seagrass_struct_prod_plots2<-plot_grid(top_row_sg, mid_row_sg, bottom_row_agp, nrow = 3)
+seagrass_struct_prod_plots2
+
+
+ggsave(seagrass_struct_prod_plots2, filename = "../Output files/seagrass_struct_prod_plots_green.jpg", width = 10, height = 14)
+                                       
+                                       
+```
+
+
+####look at fish data-----
+```{r}
+#sum species by transect:-----
+lag.fish.trans.sp<-
+  lag.fish%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, Species, trophic_guild_predicted_text,trophic_group2 )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+lag.fish.trans.sp
+
+#average biomass by site and species: 
+lag.fish.site.sp.avg<-
+  lag.fish.trans.sp%>%
+  group_by(Island, Site, SiteID, Species, trophic_guild_predicted_text,trophic_group2 )%>%
+  summarize(mean_bio_kg_ha = mean(sum_bio_kg_ha),
+            sum_bio_kg_ha = sum(sum_bio_kg_ha),
+           mean_dens_ind_ha = mean(sum_dens_ind_ha),
+            sum_dens_ind_ha = sum(sum_dens_ind_ha) )%>%
+  ungroup()
+
+
+###by trophic group----
+lag.fish.trans.tg<-
+  lag.fish%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, trophic_guild_predicted_text )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+
+
+#average biomass by site and tg: 
+lag.fish.site.tg.avg<-
+  lag.fish.trans.tg%>%
+  group_by(Island, Site, SiteID, trophic_guild_predicted_text )%>%
+  summarize(mean_bio_kg_ha = mean(sum_bio_kg_ha),
+            sum_bio_kg_ha = sum(sum_bio_kg_ha),
+           mean_dens_ind_ha = mean(sum_dens_ind_ha),
+            sum_dens_ind_ha = sum(sum_dens_ind_ha))%>%
+  ungroup()
+
+
+###by trophic group2----
+lag.fish.trans.tg2<-
+  lag.fish%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, trophic_group2 )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+
+
+#average biomass by site and species: 
+lag.fish.site.tg.avg2<-
+  lag.fish.trans.tg2%>%
+  group_by(Island, Site, SiteID, trophic_group2 )%>%
+  summarize(mean_bio_kg_ha = mean(sum_bio_kg_ha),
+            sum_bio_kg_ha = sum(sum_bio_kg_ha),
+           mean_dens_ind_ha = mean(sum_dens_ind_ha),
+            sum_dens_ind_ha = sum(sum_dens_ind_ha))%>%
+  ungroup()
+
+
+#change label to make crustacivore = invertivore:----
+lag.fish.trans.tg3<-
+  lag.fish%>%
+    mutate(trophic_group3 = case_when(
+    trophic_guild_predicted %in% c(1, 5, 6,7) ~ "invertivore",
+      trophic_guild_predicted == 3 ~ "corallivore",
+      trophic_guild_predicted == 2 ~ "herbivore",
+      trophic_guild_predicted %in% c(4) ~ "piscivore",
+      trophic_guild_predicted == 8 ~ "planktivore"
+    ))%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, trophic_group3 )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+
+
+#average biomass by site and species: 
+lag.fish.site.tg.avg3<-
+  lag.fish.trans.tg3%>%
+  group_by(Island, Site, SiteID, trophic_group3 )%>%
+  summarize(mean_bio_kg_ha = mean(sum_bio_kg_ha),
+            sum_bio_kg_ha = sum(sum_bio_kg_ha),
+           mean_dens_ind_ha = mean(sum_dens_ind_ha),
+            sum_dens_ind_ha = sum(sum_dens_ind_ha))%>%
+  ungroup()
+
+
+###look at overall trophic groups:----
+tot.tg<-
+  lag.fish%>%
+  group_by(trophic_group2 )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+
+tot.tg
+#carnivore	3549.8608729	14733.3333		
+#herbivore	147.5627648	9266.6667		
+#invertivore	538.6069680	12133.3333		
+#planktivore	0.2787145	133.3333	
+
+#total biomass = 
+sum(tot.tg$sum_bio_kg_ha) #4236.309
+#total density = 
+sum(tot.tg$sum_dens_ind_ha) #36266.67
+
+#herbivores = 
+147.5627648/4236.309
+9266.6667/36266.67
+
+#piscivores = 
+3549.8608729/4236.309
+14733.3333/36266.67
+
+#invertivores = 
+538.6069680/4236.309
+12133.3333/36266.67
+
+
+#check how many fish seen on second pass:
+lag.fish%>%
+  filter(Transect.area.m2!=150)
+#only 2 damselfish
+
+
+lag.fish.trans.sp%>%
+  filter(trophic_group2 == "herbivore")%>%
+  group_by(Species)%>%
+  summarize(sum_bio = sum(sum_bio_kg_ha),
+            sum_dens = sum(sum_dens_ind_ha))
+#lepto = 
+81.9996135/147.5627648
+8400.00000/9266.6667
+
+#ghobban:
+60.9902551/147.5627648
+
+lag.fish.trans.sp%>%
+  filter(trophic_group2 == "planktivore")
+
+lag.fish%>%
+  filter(Species == "Scarus ghobban")
+
+
+```
+

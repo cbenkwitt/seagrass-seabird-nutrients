@@ -1,0 +1,331 @@
+---
+title: "seabird and fish stacked plots"
+author: "CEB"
+date: '2025-11-04'
+output: html_document
+---
+
+#-----------load packages
+
+#Load packages
+```{r, results = FALSE}
+library(tidyverse)
+library(ggtext)
+library(ggnewscale)
+library(cowplot)
+library(dplyr)
+
+```
+
+
+
+#-------load data
+```{r}
+seabirds_bio<-read.csv("../Input files/cosmoledo_seabirds_w_biomass.csv")
+
+lag.fish<-read.csv("../Input files/cosmoledo_lagoon_fish_data_w_fg.csv")
+
+lag.fish.herbs<-read.csv("../Input files/cosmoledo_lagoon_fish_data_w_fg_herbs_only.csv")
+
+
+```
+
+
+##--------seabird data prep and quick plots--------
+*Note: use biomass.kg.ha.scaled.inner column - this is seabird biomass per year, matches analysis*
+```{r}
+seabird_bio_lagoon<-
+  seabirds_bio%>%
+  filter(island == "Goelette"|island == "Grand Polyte"|island == "Pagode"|island == "North East"|island == "Grande Ile")%>%
+  drop()
+
+seabird_bio_lagoon%>%
+  ggplot(aes(x = island, y = biomass.kg.ha.scaled.inner, fill = species)) +
+  geom_bar(stat = "identity") +
+  labs(x = "Island", y = "Biomass kg/ha", fill = "Species") +
+  theme_minimal()
+
+# make plot on log scale
+(seabirdbio_stack_plot <- seabird_bio_lagoon %>%
+  ggplot(aes(x = island, y = log(biomass.kg.ha.scaled.inner + 1), fill = species)) +
+  geom_bar(stat = "identity") +
+  labs(
+    x = "Island", 
+    y = expression("Log biomass (kg ha"^-1*")"), 
+    fill = "Species" ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    strip.background = element_blank(),
+    text = element_text(size = 14)) +
+  scale_fill_manual(
+    labels = c(
+      "Black-naped tern","Brown booby", "Caspian tern", 
+      "Greater crested tern", "Masked booby", 
+      "Red-footed booby", "Red-tailed tropicbird", "Sooty tern"),
+    values = c("#7570B3", "#D95F02","#666666","#1B9E77","#E6AB02", "#A6761D","#E7298A", "#66A61E"))
+)
+
+
+ggsave(seabirdbio_stack_plot, filename = "../Output files/seabird_biomass_stacked_bar.jpg", width = 10, height = 6)
+
+
+```
+
+
+
+####--------------look at fish data-----
+```{r}
+#sum species by transect:-----
+lag.fish.trans.sp<-
+  lag.fish%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, Species, trophic_guild_predicted_text,trophic_group2)%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()
+lag.fish.trans.sp
+
+
+###by trophic group----
+lag.fish.trans.tg<-
+  lag.fish%>%
+  group_by(Island, Site, SiteID, Transect, TransectID, trophic_group2 )%>%
+  summarize(sum_bio_kg_ha = sum(Biomass.kg.ha),
+            sum_dens_ind_ha = sum(Density.ind.ha))%>%
+  ungroup()%>%
+  #update label to match text description in methods:
+  mutate(trophic_group = case_when(trophic_group2 == "carnivore"~"piscivore",
+                                   TRUE~trophic_group2))
+lag.fish.trans.tg
+
+
+#average biomass by site and tg: (use average biomass per site (rather than sum, because then no point of replicate transects)...
+#missing groups on many transects, so make wide first:
+lag.fish.trans.tg.wide<-
+  lag.fish.trans.tg%>%
+  pivot_wider(id_cols = c(Island, Site, SiteID, Transect, TransectID), names_from = trophic_group, values_from = sum_bio_kg_ha, values_fill = 0)%>%
+  select(-`NA`)
+lag.fish.trans.tg.wide
+
+#now average by site
+lag.fish.site.tg.long<-
+lag.fish.trans.tg.wide%>%
+  pivot_longer(cols = invertivore:planktivore, names_to = "trophic_group", values_to = "sum_bio_kg_ha")
+lag.fish.site.tg.long
+
+
+lag.fish.site.tg.avg<-
+  lag.fish.site.tg.long%>%
+  group_by(Island, Site, SiteID, trophic_group)%>%
+  summarize(mean_bio_kg_ha = mean(sum_bio_kg_ha),
+            sum_bio_kg_ha = sum(sum_bio_kg_ha))%>%
+  ungroup()
+
+#stacked bar plot:
+lag.fish.site.tg.avg%>%
+   ggplot(aes(x = Site, y =mean_bio_kg_ha, fill = trophic_group)) +
+  geom_bar(stat = "identity") +
+  labs(x = "Site", y = "Average biomass kg/ha", fill = "Trophic group") +
+  theme_minimal()
+
+
+lag.fish.site.tg.avg%>%
+   ggplot(aes(x = Site, y =sum_bio_kg_ha, fill = trophic_group)) +
+  geom_bar(stat = "identity") +
+  labs(x = "Site", y = "Total biomass kg/ha", fill = "Trophic group") +
+  theme_minimal()
+
+#patterns are identical, just different y axis scale - total versus average. 
+
+
+#other adjustments to clean up-----
+#change site names
+#order by seabird biomass/rat status
+lag.fish.site.tg.avg.clean<-
+  lag.fish.site.tg.avg%>%
+  mutate(Site_clean = case_when(Site == "Grande Ile 1" ~ "Grande Ile Offshore",
+                                TRUE~Site))%>%
+  mutate(Site_clean = case_when(
+      str_detect(Site_clean, "1$") ~ str_replace(Site_clean, "1$", "Inshore"),
+      str_detect(Site_clean, "2$") ~ str_replace(Site_clean, "2$", "Offshore"),
+      TRUE ~ Site_clean
+    )
+)%>%
+  mutate(Site_factor = factor(Site_clean, levels = c("Pagode Inshore", "Pagode Offshore", "Goelette Inshore", "Goelette Offshore", "Northeast Inshore", "Northeast Offshore",   "Grande Ile Offshore", "Grand Polyte Inshore", "Grand Polyte Offshore")))%>%
+  mutate(Site_label = str_replace(as.character(Site_factor), " (\\S+)$", "<br>\\1"),
+    Site_label = factor(Site_label, levels = str_replace(levels(Site_factor), " (\\S+)$", "<br>\\1")))
+lag.fish.site.tg.avg.clean
+
+
+fish_tg_stack_plot<-
+lag.fish.site.tg.avg.clean%>%
+   ggplot(aes(x = Site_label, y = mean_bio_kg_ha, fill = trophic_group)) + 
+  geom_bar(stat = "identity") +
+  ylab(expression(Mean~biomass~(kg~ha^-1)))+
+  labs(x = "", fill = "") +
+  scale_fill_brewer(palette = "Dark2")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position=c(.25, .85),
+        #   legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank(),
+        axis.text.x = element_markdown())
+
+fish_tg_stack_plot
+
+
+
+```
+
+#-----fish density
+```{r}
+#average density by site and tg: (use average density per site (rather than sum, because then no point of replicate transects)...
+#missing groups on many transects, so make wide first:
+lag.fish.trans.density.wide<-
+  lag.fish.trans.tg%>%
+  pivot_wider(id_cols = c(Island, Site, SiteID, Transect, TransectID), names_from = trophic_group, values_from = sum_dens_ind_ha, values_fill = 0)%>%
+  select(-`NA`)
+lag.fish.trans.density.wide
+
+#now average by site
+lag.fish.site.density.long<-
+lag.fish.trans.density.wide%>%
+  pivot_longer(cols = invertivore:planktivore, names_to = "trophic_group", values_to = "sum_dens_ind_ha")
+lag.fish.site.density.long
+
+
+lag.fish.site.dens.avg<-
+  lag.fish.site.density.long%>%
+  group_by(Island, Site, SiteID, trophic_group)%>%
+  summarize(mean_dens_ind_ha = mean(sum_dens_ind_ha),
+            sum_dens_ind_ha = sum(sum_dens_ind_ha))%>%
+  ungroup()
+
+#stacked bar plot:
+lag.fish.site.dens.avg%>%
+   ggplot(aes(x = Site, y =mean_dens_ind_ha, fill = trophic_group)) +
+  geom_bar(stat = "identity") +
+  labs(x = "Site", y = "Average density ind/ha", fill = "Trophic group") +
+  theme_minimal()
+
+
+lag.fish.site.dens.avg%>%
+   ggplot(aes(x = Site, y =sum_dens_ind_ha, fill = trophic_group)) +
+  geom_bar(stat = "identity") +
+  labs(x = "Site", y = "Total density ind/ha", fill = "Trophic group") +
+  theme_minimal()
+
+#patterns are identical, just different y axis scale - total versus average. 
+
+
+
+#other adjustments to clean up-----
+#change site names
+#order by seabird biomass/rat status
+lag.fish.site.dens.avg.clean<-
+  lag.fish.site.dens.avg%>%
+  mutate(Site_clean = case_when(Site == "Grande Ile 1" ~ "Grande Ile Offshore",
+                                TRUE~Site))%>%
+  mutate(Site_clean = case_when(
+      str_detect(Site_clean, "1$") ~ str_replace(Site_clean, "1$", "Inshore"),
+      str_detect(Site_clean, "2$") ~ str_replace(Site_clean, "2$", "Offshore"),
+      TRUE ~ Site_clean
+    )
+)%>%
+  mutate(Site_factor = factor(Site_clean, levels = c("Pagode Inshore", "Pagode Offshore", "Goelette Inshore", "Goelette Offshore", "Northeast Inshore", "Northeast Offshore",   "Grande Ile Offshore", "Grand Polyte Inshore", "Grand Polyte Offshore")))%>%
+  mutate(Site_label = str_replace(as.character(Site_factor), " (\\S+)$", "<br>\\1"),
+    Site_label = factor(Site_label, levels = str_replace(levels(Site_factor), " (\\S+)$", "<br>\\1")))
+lag.fish.site.dens.avg.clean
+
+
+(fish_dens_stack_plot<-
+lag.fish.site.dens.avg.clean%>%
+   ggplot(aes(x = Site_label, y = mean_dens_ind_ha, fill = trophic_group)) + 
+  geom_bar(stat = "identity") +
+  ylab(expression(Mean~density~(ind~ha^-1)))+
+  labs(x = "", fill = "") +
+  scale_fill_brewer(palette = "Dark2")+
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 14),
+        legend.position=c(.25, .85),
+        #   legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank(),
+        axis.text.x = element_markdown()))
+
+
+```
+
+
+#-------make final figure
+```{r}
+# make final figure
+(fish_tg_stack_plot_2<-
+lag.fish.site.tg.avg.clean %>%
+   ggplot(aes(x = Site_label, y = mean_bio_kg_ha, fill = trophic_group)) + 
+  geom_bar(stat = "identity") +
+  ylab(expression(Mean~biomass~(kg~ha^-1)))+
+  labs(x = "", fill = "") +
+    scale_fill_manual(
+    labels = c(
+      "Herbivore","Invertivore", "Piscivore", "Planktivore"),
+    values = c("#1B9E77","#D95F02", "#7570B3", "#E7298A")) +
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 12),
+        legend.position=c(.25, .85),
+        #   legend.position = "none",
+        legend.box = "horizontal",
+        legend.title = element_text(hjust = .5),
+        legend.box.background = element_blank(),
+        legend.background = element_blank(),
+        axis.text.x = element_markdown()))
+
+
+(fish_dens_stack_plot2<-
+lag.fish.site.dens.avg.clean |>
+   ggplot(aes(x = Site_label, y = mean_dens_ind_ha, fill = trophic_group)) + 
+  geom_bar(stat = "identity") +
+  ylab(expression(Mean~density~(ind~ha^-1)))+
+  labs(x = "", fill = "") +
+  scale_fill_manual(
+    labels = c(
+      "Herbivore","Invertivore", "Piscivore", "Planktivore"),
+    values = c("#1B9E77","#D95F02", "#7570B3", "#E7298A")) +
+  theme_bw()+
+    theme(panel.grid.major = element_blank(), # remove gridlines
+        panel.grid.minor = element_blank(), #remove gridlines
+        strip.background = element_blank(),
+              text = element_text(size = 12),
+      legend.position = "none",
+        axis.text.x = element_markdown()))
+
+
+
+# combine the two
+(fish_combined <- plot_grid(
+  fish_tg_stack_plot_2, fish_dens_stack_plot2,
+  labels = c("a", "b"),
+  nrow = 2))
+
+
+ggsave(fish_combined, 
+       file = "../Output files/fish_combined_trophic.jpg",
+       units="mm", width=220, height=240, dpi=300)
+
+```
+

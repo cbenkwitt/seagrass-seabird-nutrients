@@ -1,0 +1,34 @@
+"","atoll","year","month","day","island","island_size_ha","species","number","notes","sci.name","avg.mass.g","prop.year","prop.year.inner.sey","source.inner.sey","total.biomass.kg","density.ha","biomass.kg.ha","biomass.kg.ha.scaled","biomass.kg.ha.scaled.inner"
+"1","cosmoledo",1999,6,20,"South West",44.07,"red-footed booby",12232,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",12232,277.558,277.558,185.96386,185.96386
+"2","cosmoledo",1999,6,20,"North",12.13,"red-footed booby",500,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",500,41.22,41.22,27.6174,27.6174
+"3","cosmoledo",1999,6,20,"North East",6.36,"red-footed booby",440,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",440,69.182,69.182,46.35194,46.35194
+"4","cosmoledo",1999,6,20,"Ile Observation",0.48,"red-footed booby",35,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",35,72.917,72.917,48.85439,48.85439
+"5","cosmoledo",1999,6,20,"Menai",250.22,"red-footed booby",300,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",300,1.199,1.199,0.80333,0.80333
+"6","cosmoledo",1999,6,20,"Ile Chauve Souris",NA,"red-footed booby",300,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",300,NA,NA,NA,NA
+"7","cosmoledo",1999,6,20,"Pagode",4.55,"red-footed booby",500,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",500,109.89,109.89,73.6263,73.6263
+"8","cosmoledo",1999,6,20,"Grand Polyte",29.2,"red-footed booby",30,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",30,1.027,1.027,0.68809,0.68809
+"9","cosmoledo",1999,6,20,"Petit Polyte",1.83,"red-footed booby",20,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",20,10.929,10.929,7.32243,7.32243
+"10","cosmoledo",1999,6,20,"Goelette",2.6,"red-footed booby",200,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",200,76.923,76.923,51.53841,51.53841
+"11","cosmoledo",1999,6,20,"Ile du Trou",0.36,"red-footed booby",50,"","Sula sula ",1000,0.67,0.67,"Riddick 2012",50,138.889,138.889,93.05563,93.05563
+"12","cosmoledo",2023,5,6,"Menai",250.22,"caspian tern",3,"","Sterna caspia ",640,0.33,0.33,"Riddick 2012",1.92,0.012,0.008,0.00264,0.00264
+"13","cosmoledo",2023,5,17,"Grande Ile",159.61,"red-tailed tropicbird",102,"","Phaethon rubricauda ",830,0.5,0.5,"Riddick 2012",84.66,0.639,0.53,0.265,0.265
+"14","cosmoledo",2023,5,19,"Grande Ile",159.61,"sooty tern",262195,"Cosmoledo sooty tern census estimate","Sterna fuscata ",180,0.33,0.5,"inner seychelles (may - sept/oct)",47195.1,1642.723,295.69,97.5777,147.845
+"15","cosmoledo",2023,7,13,"Grande Ile",159.61,"caspian tern",2,"","Sterna caspia ",640,0.33,0.33,"Riddick 2012",1.28,0.013,0.008,0.00264,0.00264
+"16","cosmoledo",2023,7,13,"Grande Ile",159.61,"black-naped tern",198,"","Sterna sumatrana ",99,0.33,0.33,"Riddick 2012",19.602,1.241,0.123,0.04059,0.04059
+"17","cosmoledo",2023,8,9,"Grande Ile",159.61,"masked booby",303,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",530.25,1.898,3.322,2.4915,2.4915
+"18","cosmoledo",2023,8,9,"Grande Ile",159.61,"brown booby",1,"","Sula leucogaster ",1137,0.67,0.67,"Riddick 2012",1.137,0.006,0.007,0.00469,0.00469
+"19","cosmoledo",2023,8,11,"Petit Polyte",1.83,"masked booby",53,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",92.75,28.962,50.683,38.01225,38.01225
+"20","cosmoledo",2023,8,14,"South West",44.07,"great frigatebird",96,"","Fregata minor ",1400,0.58,0.58,"Riddick 2012",134.4,2.178,3.05,1.769,1.769
+"21","cosmoledo",2023,8,16,"North",12.13,"greater crested tern",93,"","Sterna bergii ",340,0.33,0.33,"Riddick 2012",31.62,7.667,2.607,0.86031,0.86031
+"22","cosmoledo",2023,8,16,"Goelette",2.6,"masked booby",259,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",453.25,99.615,174.327,130.74525,130.74525
+"23","cosmoledo",2023,8,16,"North East",6.36,"masked booby",226,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",395.5,35.535,62.186,46.6395,46.6395
+"24","cosmoledo",2023,8,16,"North East",6.36,"brown booby",1,"","Sula leucogaster ",1137,0.67,0.67,"Riddick 2012",1.137,0.157,0.179,0.11993,0.11993
+"25","cosmoledo",2023,8,16,"North",12.13,"masked booby",278,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",486.5,22.918,40.107,30.08025,30.08025
+"26","cosmoledo",2023,8,16,"North",12.13,"brown booby",8,"","Sula leucogaster ",1137,0.67,0.67,"Riddick 2012",9.096,0.66,0.75,0.5025,0.5025
+"27","cosmoledo",2023,8,17,"Pagode",4.55,"masked booby",610,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",1067.5,134.066,234.615,175.96125,175.96125
+"28","cosmoledo",2023,8,18,"Grand Polyte",29.2,"masked booby",759,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",1328.25,25.993,45.488,34.116,34.116
+"29","cosmoledo",2023,8,28,"South West",44.07,"masked booby",1835,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",3211.25,41.638,72.867,54.65025,54.65025
+"30","cosmoledo",2023,8,28,"South West",44.07,"brown booby",13,"","Sula leucogaster ",1137,0.67,0.67,"Riddick 2012",14.781,0.295,0.335,0.22445,0.22445
+"31","cosmoledo",2023,9,7,"Petite Astove",0.21,"masked booby",3,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",5.25,14.286,25,18.75,18.75
+"32","cosmoledo",2023,9,7,"Ile Observation",0.48,"masked booby",2,"","Sula dactylatra ",1750,0.75,0.75,"Riddick 2012",3.5,4.167,7.292,5.469,5.469
+"33","cosmoledo",2023,9,20,"Grande Ile",159.61,"greater crested tern",1,"","Sterna bergii ",340,0.33,0.33,"Riddick 2012",0.34,0.006,0.002,0.00066,0.00066
